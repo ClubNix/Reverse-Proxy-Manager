@@ -5,6 +5,7 @@ from flask_login import login_required
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from blueprints import manager
+from blueprints.manager import ReverseProxyManager, logger
 from blueprints.auth import bp as auth_bp, login_manager
 from db import init_db, get_or_create_secret_key
 
@@ -32,7 +33,13 @@ with app.app_context():
 @app.route('/')
 @login_required
 def index():
-    return render_template('index.html')
+    try:
+        stats = ReverseProxyManager().get_stats()
+    except OSError as e:
+        # conf.d not mounted or unreadable: still show the home page
+        logger.error(f'Could not compute home page statistics: {e}')
+        stats = None
+    return render_template('index.html', stats=stats)
 
 
 if __name__ == '__main__':

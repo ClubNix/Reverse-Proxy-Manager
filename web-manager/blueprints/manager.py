@@ -415,6 +415,56 @@ class ReverseProxyManager:
             }
         return result
 
+    def get_stats(self) -> Dict[str, Any]:
+        """Counts for the home page: configurations and certificate health.
+
+        Backend reachability is not included: it needs a TCP connect per
+        service, so the page loads it afterwards from /manager/api/status.
+        """
+        status = self.get_all_conf_status()
+        enabled = [name for name, s in status.items() if s['enabled']]
+        certs = {'ok': 0, 'expiring': 0, 'critical': 0, 'expired': 0, 'missing': 0}
+        expiring = []
+        for name, s in status.items():
+            days = s['days_left']
+            if days is None:
+                certs['missing'] += 1
+                continue
+            if days < 0:
+                certs['expired'] += 1
+            elif days <= 7:
+                certs['critical'] += 1
+            elif days <= 30:
+                certs['expiring'] += 1
+            else:
+                certs['ok'] += 1
+                continue
+            expiring.append({'name': name, 'days_left': days, 'expiry': s['expiry']})
+        expiring.sort(key=lambda c: c['days_left'])
+        return {
+            'total': len(status),
+            'enabled': len(enabled),
+            'disabled': len(status) - len(enabled),
+            'enabled_names': enabled,
+            'certs': certs,
+            'expiring': expiring,
+        }
+
+    def get_backend_status(self, conf_names: list) -> Dict[str, bool]:
+        """Return {conf_name: reachable} for the given configurations, checked in parallel."""
+        def check_one(conf_name: str) -> bool:
+            try:
+                conf = self.get_conf(conf_name)
+                pp_match = re.search(r'proxy_pass\s+([^;]+);', conf)
+                return bool(pp_match) and self.check_backend(pp_match.group(1))
+            except Exception:
+                return False
+
+        if not conf_names:
+            return {}
+        with ThreadPoolExecutor(max_workers=min(len(conf_names), 20)) as executor:
+            return dict(zip(conf_names, executor.map(check_one, conf_names)))
+
     def check_backend(self, proxy_pass_value: str) -> bool:
         """TCP connect check to the backend server."""
         server = re.sub(r'^https?://', '', proxy_pass_value.strip())
@@ -725,20 +775,4 @@ def backup_restore() -> str:
 def api_status() -> flask.Response:
     """Returns JSON {conf_name: bool} indicating backend reachability."""
     handler = ReverseProxyManager()
-    conf_list = handler.get_conf_list()
-
-    def check_one(conf_name: str) -> bool:
-        try:
-            conf = handler.get_conf(conf_name)
-            proxy_pass = conf.split('proxy_pass ')[1].split(';')[0].strip()
-            return handler.check_backend(proxy_pass)
-        except Exception:
-            return False
-
-    results = {}
-    if conf_list:
-        with ThreadPoolExecutor(max_workers=min(len(conf_list), 20)) as executor:
-            for conf_name, reachable in zip(conf_list, executor.map(check_one, conf_list)):
-                results[conf_name] = reachable
-
-    return jsonify(results)
+    return jsonify(handler.get_backend_status(handler.get_conf_list()))

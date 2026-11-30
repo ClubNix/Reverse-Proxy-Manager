@@ -213,6 +213,48 @@ def test_get_all_conf_status(rpm):
     assert status['b.example.com']['server_name'] == 'b.example.com'
 
 
+def test_get_stats_counts_hosts_and_certificate_health(rpm):
+    rpm.ssl_conf['DAYS'] = '365'
+    write_conf(rpm, 'ok.example.com')
+    rpm.generate_ssl('ok.example.com')
+    rpm.ssl_conf['DAYS'] = '20'
+    write_conf(rpm, 'soon.example.com', enabled=False)
+    rpm.generate_ssl('soon.example.com')
+    rpm.ssl_conf['DAYS'] = '3'
+    write_conf(rpm, 'urgent.example.com')
+    rpm.generate_ssl('urgent.example.com')
+    write_conf(rpm, 'nocert.example.com')
+
+    stats = rpm.get_stats()
+
+    assert stats['total'] == 4
+    assert stats['enabled'] == 3
+    assert stats['disabled'] == 1
+    assert sorted(stats['enabled_names']) == ['nocert.example.com', 'ok.example.com', 'urgent.example.com']
+    assert stats['certs'] == {'ok': 1, 'expiring': 1, 'critical': 1, 'expired': 0, 'missing': 1}
+    # Most urgent first
+    assert [c['name'] for c in stats['expiring']] == ['urgent.example.com', 'soon.example.com']
+
+
+def test_get_stats_with_no_configuration(rpm):
+    stats = rpm.get_stats()
+
+    assert stats['total'] == 0
+    assert stats['expiring'] == []
+
+
+def test_get_backend_status(rpm, monkeypatch):
+    write_conf(rpm, 'up.example.com', 'server { proxy_pass http://10.0.0.1:80; }\n')
+    write_conf(rpm, 'down.example.com', 'server { proxy_pass http://10.0.0.2:80; }\n')
+    write_conf(rpm, 'static.example.com', 'server { root /srv; }\n')
+    monkeypatch.setattr(rpm, 'check_backend', lambda value: '10.0.0.1' in value)
+
+    status = rpm.get_backend_status(rpm.get_conf_list())
+
+    assert status == {'up.example.com': True, 'down.example.com': False, 'static.example.com': False}
+    assert rpm.get_backend_status([]) == {}
+
+
 # ── Unavailable page for disabled confs ───────────────────────────────
 
 def read_unavailable(rpm):

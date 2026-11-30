@@ -7,6 +7,7 @@ A web application for managing an Nginx reverse proxy: create, edit, enable/disa
 ## Features
 
 - Create and manage Nginx reverse proxy configurations
+- Home page dashboard: number of proxy hosts (enabled / disabled), backends OK / KO, certificate health and a "needs attention" list
 - Automatic self-signed SSL certificate generation per service
 - Certificate expiry badges with visual warnings (7 / 30 day thresholds)
 - Enable / disable configurations without deleting them

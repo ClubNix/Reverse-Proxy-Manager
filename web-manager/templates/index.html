@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Reverse Proxy Manager{% endblock %}
 {% block content %}
-<div class="hero">
+<div class="hero {% if stats %}hero--compact{% endif %}">
     <div class="hero-content">
         <div class="hero-badge">
             <i class="bi bi-shield-check"></i> Reverse Proxy Manager
@@ -27,4 +27,131 @@
         </div>
     </div>
 </div>
+
+{% if stats %}
+<section class="stats" aria-label="Statistics">
+    <div class="stats-grid">
+        <div class="stat-card">
+            <div class="stat-label"><i class="bi bi-diagram-3"></i> Proxy hosts</div>
+            <div class="stat-value" id="stat-total">{{ stats.total }}</div>
+            <div class="stat-detail">
+                <span>{{ stats.enabled }} enabled</span> &middot; <span>{{ stats.disabled }} disabled</span>
+            </div>
+        </div>
+        <div class="stat-card stat-card--ok">
+            <div class="stat-label"><i class="bi bi-check-circle"></i> Backends OK</div>
+            <div class="stat-value" id="stat-up" data-loading>&hellip;</div>
+            <div class="stat-detail">reachable, among enabled hosts</div>
+        </div>
+        <div class="stat-card stat-card--ko">
+            <div class="stat-label"><i class="bi bi-x-circle"></i> Backends KO</div>
+            <div class="stat-value" id="stat-down" data-loading>&hellip;</div>
+            <div class="stat-detail">unreachable, among enabled hosts</div>
+        </div>
+        <div class="stat-card {% if stats.certs.expired or stats.certs.critical %}stat-card--ko{% elif stats.certs.expiring %}stat-card--warn{% endif %}">
+            <div class="stat-label"><i class="bi bi-shield-lock"></i> Certificates</div>
+            <div class="stat-value">{{ stats.certs.ok }}<span class="stat-value-total">/ {{ stats.total }}</span></div>
+            <div class="stat-detail">
+                valid for more than 30 days
+                {% if stats.certs.missing %}&middot; {{ stats.certs.missing }} missing{% endif %}
+            </div>
+        </div>
+    </div>
+
+    {% if stats.total %}
+    <div class="health-bar" id="health-bar" role="img" aria-label="Backend health">
+        {% if stats.disabled %}
+        <span class="health-bar-seg health-bar-seg--off" style="flex: {{ stats.disabled }}" title="{{ stats.disabled }} disabled"></span>
+        {% endif %}
+        {% if stats.enabled %}
+        <span class="health-bar-seg health-bar-seg--pending" id="health-pending" style="flex: {{ stats.enabled }}" title="Checking…"></span>
+        {% endif %}
+    </div>
+    <div class="health-legend">
+        <span><i class="legend-dot legend-dot--up"></i> OK</span>
+        <span><i class="legend-dot legend-dot--down"></i> KO</span>
+        <span><i class="legend-dot legend-dot--off"></i> Disabled</span>
+    </div>
+    {% endif %}
+
+    <div class="attention" id="attention" {% if not stats.expiring %}hidden{% endif %}>
+        <h3 class="attention-title"><i class="bi bi-exclamation-triangle"></i> Needs attention</h3>
+        <ul class="attention-list" id="attention-list">
+            {% for cert in stats.expiring %}
+            <li>
+                <span class="badge {% if cert.days_left <= 7 %}badge--danger{% else %}badge--warning{% endif %}">
+                    {% if cert.days_left < 0 %}expired{% else %}{{ cert.days_left }}d{% endif %}
+                </span>
+                <span class="attention-name">{{ cert.name }}</span>
+                <span class="attention-reason">certificate {% if cert.days_left < 0 %}expired on{% else %}expires on{% endif %} {{ cert.expiry }}</span>
+            </li>
+            {% endfor %}
+        </ul>
+    </div>
+</section>
+
+<script id="enabled-hosts" type="application/json">{{ stats.enabled_names | tojson }}</script>
+<script>
+(function () {
+    const enabled = JSON.parse(document.getElementById('enabled-hosts').textContent);
+    const upEl = document.getElementById('stat-up');
+    const downEl = document.getElementById('stat-down');
+    const pending = document.getElementById('health-pending');
+    const attention = document.getElementById('attention');
+    const list = document.getElementById('attention-list');
+
+    function done(up, down) {
+        upEl.textContent = up;
+        downEl.textContent = down;
+        upEl.removeAttribute('data-loading');
+        downEl.removeAttribute('data-loading');
+    }
+
+    if (!enabled.length) { done(0, 0); if (pending) pending.remove(); return; }
+
+    fetch('{{ url_for("manager.api_status") }}')
+        .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+        .then(function (data) {
+            const down = enabled.filter(function (name) { return data[name] !== true; });
+            const up = enabled.length - down.length;
+            done(up, down.length);
+
+            if (pending) {
+                const bar = pending.parentNode;
+                [['up', up, ' OK'], ['down', down.length, ' KO']].forEach(function (s) {
+                    if (!s[1]) return;
+                    const seg = document.createElement('span');
+                    seg.className = 'health-bar-seg health-bar-seg--' + s[0];
+                    seg.style.flex = s[1];
+                    seg.title = s[1] + s[2];
+                    bar.insertBefore(seg, pending);
+                });
+                pending.remove();
+            }
+
+            down.forEach(function (name) {
+                const li = document.createElement('li');
+                const badge = document.createElement('span');
+                badge.className = 'badge badge--danger';
+                badge.textContent = 'KO';
+                const n = document.createElement('span');
+                n.className = 'attention-name';
+                n.textContent = name;
+                const reason = document.createElement('span');
+                reason.className = 'attention-reason';
+                reason.textContent = 'backend unreachable';
+                li.append(badge, n, reason);
+                list.prepend(li);
+            });
+            if (down.length) attention.hidden = false;
+        })
+        .catch(function () {
+            upEl.textContent = '?';
+            downEl.textContent = '?';
+            upEl.title = downEl.title = 'Could not check backends';
+            if (pending) pending.title = 'Unknown';
+        });
+})();
+</script>
+{% endif %}
 {% endblock %}

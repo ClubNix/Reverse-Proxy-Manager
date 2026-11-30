@@ -159,6 +159,34 @@ def test_restore_rejects_non_tar_gz(web):
     assert b'File must be a .tar.gz archive' in response.data
 
 
+def test_home_page_shows_statistics(web):
+    create(web)
+    create(web, domain='other.example.com')
+    web.post('/manager/manage', data={'action': 'toggle', 'conf': 'other.example.com'})
+
+    page = web.get('/').get_data(as_text=True)
+
+    assert 'Proxy hosts' in page
+    assert re.search(r'id="stat-total">\s*2\s*<', page)
+    assert '1 enabled' in page and '1 disabled' in page
+    assert '["app.example.com"]' in page  # only enabled hosts are checked for OK / KO
+
+
+def test_home_page_without_conf_folder_still_renders(logged_in_client):
+    # No fake_nginx: /app/nginx/conf.d does not exist
+    response = logged_in_client.get('/')
+
+    assert response.status_code == 200
+    assert b'Proxy hosts' not in response.data
+
+
+def test_api_status_reports_backend_reachability(web, monkeypatch):
+    create(web)
+    monkeypatch.setattr('blueprints.manager.ReverseProxyManager.check_backend', lambda self, value: True)
+
+    assert web.get('/manager/api/status').get_json() == {'app.example.com': True}
+
+
 # ── CSRF protection ───────────────────────────────────────────────────
 
 CREATE_FORM = {'domain': 'app.example.com', 'server': '10.0.0.5:8080', 'description': 'My app',

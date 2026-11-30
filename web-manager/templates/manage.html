@@ -246,6 +246,9 @@ document.querySelectorAll('button[data-confirm]').forEach(function (btn) {
                 if (!enabled) {
                     dot.classList.add('status-dot--off');
                     dot.title = 'Disabled';
+                } else if (data[conf] === null) {
+                    dot.classList.add('status-dot--none');
+                    dot.title = 'No backend (no proxy_pass)';
                 } else if (data[conf] === true) {
                     dot.classList.add('status-dot--up');
                     dot.title = 'Backend reachable';

@@ -70,6 +70,7 @@
     <div class="health-legend">
         <span><i class="legend-dot legend-dot--up"></i> OK</span>
         <span><i class="legend-dot legend-dot--down"></i> KO</span>
+        <span><i class="legend-dot legend-dot--none"></i> No backend</span>
         <span><i class="legend-dot legend-dot--off"></i> Disabled</span>
     </div>
     {% endif %}
@@ -112,13 +113,16 @@
     fetch('{{ url_for("manager.api_status") }}')
         .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
         .then(function (data) {
-            const down = enabled.filter(function (name) { return data[name] !== true; });
-            const up = enabled.length - down.length;
+            // null: no proxy_pass (e.g. nginx status page), neither OK nor KO
+            const checked = enabled.filter(function (name) { return data[name] !== null; });
+            const down = checked.filter(function (name) { return data[name] !== true; });
+            const up = checked.length - down.length;
+            const none = enabled.length - checked.length;
             done(up, down.length);
 
             if (pending) {
                 const bar = pending.parentNode;
-                [['up', up, ' OK'], ['down', down.length, ' KO']].forEach(function (s) {
+                [['up', up, ' OK'], ['down', down.length, ' KO'], ['none', none, ' without backend']].forEach(function (s) {
                     if (!s[1]) return;
                     const seg = document.createElement('span');
                     seg.className = 'health-bar-seg health-bar-seg--' + s[0];

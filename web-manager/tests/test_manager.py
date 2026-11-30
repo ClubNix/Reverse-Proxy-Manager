@@ -251,7 +251,8 @@ def test_get_backend_status(rpm, monkeypatch):
 
     status = rpm.get_backend_status(rpm.get_conf_list())
 
-    assert status == {'up.example.com': True, 'down.example.com': False, 'static.example.com': False}
+    # No proxy_pass (e.g. nginx status page): no backend, neither OK nor KO
+    assert status == {'up.example.com': True, 'down.example.com': False, 'static.example.com': None}
     assert rpm.get_backend_status([]) == {}
 
 

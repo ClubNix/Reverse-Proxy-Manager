@@ -126,6 +126,10 @@
 .status-dot--off {
     background: var(--bg-tertiary);
 }
+.status-dot--none {
+    background: transparent;
+    border: 1px solid var(--text-muted);
+}
 .status-dot--unknown {
     background: var(--text-muted);
 }

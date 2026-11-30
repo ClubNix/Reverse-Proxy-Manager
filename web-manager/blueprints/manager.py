@@ -450,13 +450,22 @@ class ReverseProxyManager:
             'expiring': expiring,
         }
 
-    def get_backend_status(self, conf_names: list) -> Dict[str, bool]:
-        """Return {conf_name: reachable} for the given configurations, checked in parallel."""
-        def check_one(conf_name: str) -> bool:
+    def get_backend_status(self, conf_names: list) -> Dict[str, bool | None]:
+        """Return {conf_name: reachable} for the given configurations, checked in parallel.
+
+        A configuration without proxy_pass (e.g. an nginx status page) has
+        no backend to check: its value is None, neither OK nor KO.
+        """
+        def check_one(conf_name: str) -> bool | None:
             try:
                 conf = self.get_conf(conf_name)
-                pp_match = re.search(r'proxy_pass\s+([^;]+);', conf)
-                return bool(pp_match) and self.check_backend(pp_match.group(1))
+            except Exception:
+                return False
+            pp_match = re.search(r'proxy_pass\s+([^;]+);', conf)
+            if not pp_match:
+                return None
+            try:
+                return self.check_backend(pp_match.group(1))
             except Exception:
                 return False
 
@@ -773,6 +782,6 @@ def backup_restore() -> str:
 @bp.route('/api/status', methods=['GET'])
 @login_required
 def api_status() -> flask.Response:
-    """Returns JSON {conf_name: bool} indicating backend reachability."""
+    """Returns JSON {conf_name: bool | null}: backend reachability, null when there is no backend."""
     handler = ReverseProxyManager()
     return jsonify(handler.get_backend_status(handler.get_conf_list()))

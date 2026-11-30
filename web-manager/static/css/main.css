@@ -283,6 +283,7 @@ footer p {
 .health-bar-seg--up { background: var(--accent-success); }
 .health-bar-seg--down { background: var(--accent-danger); }
 .health-bar-seg--off { background: var(--text-muted); }
+.health-bar-seg--none { background: var(--accent-info); opacity: 0.5; }
 .health-bar-seg--pending { background: var(--bg-tertiary); }
 .health-legend {
     display: flex;
@@ -301,6 +302,7 @@ footer p {
 .legend-dot--up { background: var(--accent-success); }
 .legend-dot--down { background: var(--accent-danger); }
 .legend-dot--off { background: var(--text-muted); }
+.legend-dot--none { background: var(--accent-info); opacity: 0.5; }
 .attention {
     margin-top: 1.5rem;
     background: var(--bg-secondary);

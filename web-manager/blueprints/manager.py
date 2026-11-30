@@ -2,11 +2,13 @@ import flask
 from flask import Blueprint, render_template, request, send_from_directory, jsonify, session, abort
 from flask_login import login_required, current_user
 import hmac
+import http.client
 import logging
 import os
 import secrets
 import subprocess
 import socket
+import ssl
 import tempfile
 from typing import Dict, Any
 import shutil
@@ -17,6 +19,9 @@ from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
+
+import db
+import monitoring
 
 
 def handle_logs(logger_name, log_file_name):
@@ -450,11 +455,13 @@ class ReverseProxyManager:
             'expiring': expiring,
         }
 
-    def get_backend_status(self, conf_names: list) -> Dict[str, bool | None]:
+    def get_backend_status(self, conf_names: list, mode: str = 'tcp') -> Dict[str, bool | None]:
         """Return {conf_name: reachable} for the given configurations, checked in parallel.
 
         A configuration without proxy_pass (e.g. an nginx status page) has
         no backend to check: its value is None, neither OK nor KO.
+        `mode` is 'tcp' (the port accepts connections) or 'http' (the
+        backend answers an HTTP request without a 5xx error).
         """
         def check_one(conf_name: str) -> bool | None:
             try:
@@ -465,6 +472,10 @@ class ReverseProxyManager:
             if not pp_match:
                 return None
             try:
+                if mode == 'http':
+                    sn_match = re.search(r'server_name\s+([^;\s]+)', conf)
+                    host = sn_match.group(1) if sn_match and sn_match.group(1) != '_' else None
+                    return self.check_backend_http(pp_match.group(1), host)
                 return self.check_backend(pp_match.group(1))
             except Exception:
                 return False
@@ -487,6 +498,38 @@ class ReverseProxyManager:
                 return True
         except (socket.timeout, ConnectionRefusedError, OSError):
             return False
+
+    def check_backend_http(self, proxy_pass_value: str, host: str | None = None,
+                           timeout: float = 3.0) -> bool:
+        """Send GET to the backend like nginx would; OK unless it fails or answers 5xx.
+
+        4xx answers count as OK: the application is up, it just wants
+        authentication or has nothing at that path. Redirects are not
+        followed. Backend certificates are not verified (most are self-signed).
+        """
+        value = proxy_pass_value.strip()
+        scheme = 'https' if value.startswith('https://') else 'http'
+        m = self.addr_with_path_pattern.match(re.sub(r'^https?://', '', value))
+        if not m:
+            return False
+        port = int(m.group('port') or (443 if scheme == 'https' else 80))
+        if scheme == 'https':
+            context = ssl.create_default_context()
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            conn = http.client.HTTPSConnection(m.group('host'), port, timeout=timeout, context=context)
+        else:
+            conn = http.client.HTTPConnection(m.group('host'), port, timeout=timeout)
+        headers = {'User-Agent': 'reverse-proxy-manager-healthcheck'}
+        if host:
+            headers['Host'] = host
+        try:
+            conn.request('GET', m.group('path') or '/', headers=headers)
+            return conn.getresponse().status < 500
+        except (OSError, http.client.HTTPException):
+            return False
+        finally:
+            conn.close()
 
     def get_log_tail(self, conf_name: str, lines: int = 200) -> str | None:
         log_path = f'{self.app_log_path}/{conf_name}/access.log'
@@ -784,4 +827,66 @@ def backup_restore() -> str:
 def api_status() -> flask.Response:
     """Returns JSON {conf_name: bool | null}: backend reachability, null when there is no backend."""
     handler = ReverseProxyManager()
-    return jsonify(handler.get_backend_status(handler.get_conf_list()))
+    mode = db.get_settings()['health_check_mode']
+    return jsonify(handler.get_backend_status(handler.get_conf_list(), mode))
+
+
+@bp.route('/api/traffic', methods=['GET'])
+@login_required
+def api_traffic() -> flask.Response:
+    """Requests per hour and per host over the last 24 hours, from the access logs."""
+    handler = ReverseProxyManager()
+    return jsonify(monitoring.get_traffic(handler.app_log_path, handler.get_conf_list()))
+
+
+def _read_monitoring_form(form) -> tuple[dict | None, str | None]:
+    """Validate the monitoring settings form; return (settings, error)."""
+    values = {
+        'health_check_mode': form.get('health_check_mode', ''),
+        'alerts_enabled': '1' if form.get('alerts_enabled') else '0',
+        'webhook_type': form.get('webhook_type', ''),
+        'webhook_url': form.get('webhook_url', '').strip(),
+        'alert_recovery': '1' if form.get('alert_recovery') else '0',
+    }
+    if values['health_check_mode'] not in ('http', 'tcp'):
+        return None, 'Invalid health check mode'
+    if values['webhook_type'] not in monitoring.WEBHOOK_TYPES:
+        return None, 'Invalid webhook type'
+    if values['webhook_url'] and not re.match(r'^https?://[^\s]+$', values['webhook_url']):
+        return None, 'Webhook URL must start with http:// or https://'
+    if values['alerts_enabled'] == '1' and not values['webhook_url']:
+        return None, 'A webhook URL is required to enable alerts'
+    for key, low, high in (('check_interval', 1, 1440), ('failure_threshold', 1, 100),
+                           ('cert_alert_days', 0, 365)):
+        raw = form.get(key, '').strip()
+        if not raw.isdigit() or not low <= int(raw) <= high:
+            return None, f'{key.replace("_", " ").capitalize()} must be a number between {low} and {high}'
+        values[key] = str(int(raw))
+    return values, None
+
+
+@bp.route('/monitoring', methods=['GET', 'POST'])
+@login_required
+def monitoring_settings() -> str:
+    message, success = None, False
+    settings = db.get_settings()
+    if request.method == 'POST':
+        values, error = _read_monitoring_form(request.form)
+        if error:
+            message = error
+            settings = {**settings, **{k: v for k, v in request.form.items() if k in settings}}
+        else:
+            db.update_settings(values)
+            settings = db.get_settings()
+            if request.form.get('action') == 'test':
+                try:
+                    monitoring.send_notification(
+                        settings, 'Reverse Proxy Manager test',
+                        ['Alerts are working: this is a test notification.'])
+                    message, success = 'Settings saved and test notification sent', True
+                except Exception as e:
+                    message = f'Settings saved, but the test notification failed: {e}'
+            else:
+                message, success = 'Settings saved', True
+    return render_template('monitoring.html', settings=settings, message=message, success=success,
+                           webhook_types=monitoring.WEBHOOK_TYPES)

@@ -183,8 +183,82 @@ def test_home_page_without_conf_folder_still_renders(logged_in_client):
 def test_api_status_reports_backend_reachability(web, monkeypatch):
     create(web)
     monkeypatch.setattr('blueprints.manager.ReverseProxyManager.check_backend', lambda self, value: True)
+    monkeypatch.setattr('blueprints.manager.ReverseProxyManager.check_backend_http',
+                        lambda self, value, host: False)
 
+    # HTTP check by default
+    assert web.get('/manager/api/status').get_json() == {'app.example.com': False}
+
+    import db
+    db.update_settings({'health_check_mode': 'tcp'})
     assert web.get('/manager/api/status').get_json() == {'app.example.com': True}
+
+
+def test_api_traffic_reads_access_logs(web, fake_nginx):
+    import time
+    from datetime import datetime, timezone
+    create(web)
+    stamp = datetime.now(timezone.utc).strftime('%d/%b/%Y:%H:%M:%S +0000')
+    (fake_nginx / 'logs' / 'app.example.com' / 'access.log').write_text(
+        f'1.2.3.4 - - [{stamp}] "GET / HTTP/1.1" 200 5 "-" "-"\n'
+        f'1.2.3.4 - - [{stamp}] "GET /x HTTP/1.1" 502 5 "-" "-"\n')
+
+    data = web.get('/manager/api/traffic').get_json()
+
+    assert data['total'] == 2
+    assert data['hosts'][0]['name'] == 'app.example.com'
+    assert data['hosts'][0]['5xx'] == 1
+
+
+MONITORING_FORM = {'health_check_mode': 'tcp', 'alerts_enabled': '1', 'webhook_type': 'ntfy',
+                   'webhook_url': 'https://ntfy.sh/topic', 'check_interval': '10',
+                   'failure_threshold': '3', 'cert_alert_days': '20', 'alert_recovery': '1'}
+
+
+def test_monitoring_settings_are_saved(web):
+    import db
+    response = web.post('/manager/monitoring', data={**MONITORING_FORM, 'action': 'save'})
+
+    assert b'Settings saved' in response.data
+    settings = db.get_settings()
+    assert settings['health_check_mode'] == 'tcp'
+    assert settings['webhook_url'] == 'https://ntfy.sh/topic'
+    assert settings['check_interval'] == '10'
+
+
+@pytest.mark.parametrize('field, value, error', [
+    ('health_check_mode', 'ping', b'Invalid health check mode'),
+    ('webhook_type', 'telegram', b'Invalid webhook type'),
+    ('webhook_url', 'ftp://x', b'must start with http'),
+    ('webhook_url', '', b'webhook URL is required'),
+    ('check_interval', '0', b'between 1 and 1440'),
+    ('cert_alert_days', 'abc', b'between 0 and 365'),
+])
+def test_monitoring_settings_are_validated(web, field, value, error):
+    import db
+    response = web.post('/manager/monitoring', data={**MONITORING_FORM, field: value})
+
+    assert error in response.data
+    assert db.get_settings()['webhook_type'] == 'discord'  # unchanged default
+
+
+def test_monitoring_test_notification_reports_failure(web, monkeypatch):
+    import monitoring
+
+    def fail(*args, **kwargs):
+        raise RuntimeError('Webhook answered HTTP 404')
+
+    monkeypatch.setattr(monitoring, 'send_notification', fail)
+
+    response = web.post('/manager/monitoring', data={**MONITORING_FORM, 'action': 'test'})
+
+    assert b'test notification failed: Webhook answered HTTP 404' in response.data
+
+
+def test_monitoring_page_requires_csrf_token(logged_in_client):
+    response = logged_in_client.post('/manager/monitoring', data=MONITORING_FORM)
+
+    assert response.status_code == 400
 
 
 # ── CSRF protection ───────────────────────────────────────────────────

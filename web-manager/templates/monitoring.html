@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% block title %}Monitoring &mdash; Reverse Proxy Manager{% endblock %}
+{% block content %}
+<div class="page-header">
+    <h2 class="page-title"><i class="bi bi-activity"></i> Monitoring</h2>
+    <p class="page-subtitle">How backends are checked, and where alerts are sent.</p>
+</div>
+
+{% if message %}
+<div class="alert-modern {% if success %}success{% else %}error{% endif %}">
+    <i class="bi bi-{% if success %}check-circle{% else %}exclamation-triangle{% endif %}"></i>
+    {{ message }}
+</div>
+{% endif %}
+
+<form method="POST" class="settings-grid settings-grid--top">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+    <div class="settings-card">
+        <div class="settings-card-header">
+            <i class="bi bi-heart-pulse"></i>
+            <div>
+                <h3>Health checks</h3>
+                <p>Used for the OK / KO status and for alerts.</p>
+            </div>
+        </div>
+        <div class="settings-form">
+            <div class="field">
+                <label>Check mode</label>
+                <div class="radio-group">
+                    <label class="radio-option">
+                        <input type="radio" name="health_check_mode" value="http" {% if settings.health_check_mode == 'http' %}checked{% endif %}>
+                        <span class="radio-label"><i class="bi bi-globe"></i> HTTP</span>
+                    </label>
+                    <label class="radio-option">
+                        <input type="radio" name="health_check_mode" value="tcp" {% if settings.health_check_mode == 'tcp' %}checked{% endif %}>
+                        <span class="radio-label"><i class="bi bi-plug"></i> TCP</span>
+                    </label>
+                </div>
+                <p class="field-hint">
+                    <strong>HTTP</strong> sends a request to the backend with the host's domain:
+                    a 5xx answer, a timeout or a refused connection is KO; 2xx, 3xx and 4xx are OK.
+                    <strong>TCP</strong> only checks that the port accepts connections.
+                </p>
+            </div>
+        </div>
+    </div>
+
+    <div class="settings-card">
+        <div class="settings-card-header">
+            <i class="bi bi-bell"></i>
+            <div>
+                <h3>Alerts</h3>
+                <p>Notify when a backend goes down or comes back, and before certificates expire.</p>
+            </div>
+        </div>
+        <div class="settings-form">
+            <label class="checkbox-label">
+                <input type="checkbox" name="alerts_enabled" value="1" {% if settings.alerts_enabled == '1' %}checked{% endif %}>
+                <span>Enable alerts</span>
+            </label>
+            <div class="field">
+                <label>Webhook type</label>
+                <div class="radio-group radio-group--wrap">
+                    {% for kind in webhook_types %}
+                    <label class="radio-option">
+                        <input type="radio" name="webhook_type" value="{{ kind }}" {% if settings.webhook_type == kind %}checked{% endif %}>
+                        <span class="radio-label">{{ {'discord': 'Discord', 'slack': 'Slack', 'ntfy': 'ntfy', 'generic': 'Generic JSON'}[kind] }}</span>
+                    </label>
+                    {% endfor %}
+                </div>
+            </div>
+            <div class="field">
+                <label for="webhook_url">Webhook URL</label>
+                <input type="url" id="webhook_url" name="webhook_url" value="{{ settings.webhook_url }}"
+                       placeholder="https://discord.com/api/webhooks/…" autocomplete="off" spellcheck="false">
+                <p class="field-hint">For ntfy, the topic URL (e.g. https://ntfy.sh/my-topic).</p>
+            </div>
+            <div class="field-row">
+                <div class="field">
+                    <label for="check_interval">Check every (min)</label>
+                    <input type="number" id="check_interval" name="check_interval" min="1" max="1440" value="{{ settings.check_interval }}" required>
+                </div>
+                <div class="field">
+                    <label for="failure_threshold">Failures before alert</label>
+                    <input type="number" id="failure_threshold" name="failure_threshold" min="1" max="100" value="{{ settings.failure_threshold }}" required>
+                </div>
+                <div class="field">
+                    <label for="cert_alert_days">Cert. warning (days)</label>
+                    <input type="number" id="cert_alert_days" name="cert_alert_days" min="0" max="365" value="{{ settings.cert_alert_days }}" required>
+                </div>
+            </div>
+            <p class="field-hint">
+                A certificate alert is sent when it gets under the warning delay, then again at 7 days, 1 day and on expiry.
+            </p>
+            <label class="checkbox-label">
+                <input type="checkbox" name="alert_recovery" value="1" {% if settings.alert_recovery == '1' %}checked{% endif %}>
+                <span>Also notify when a backend is back up</span>
+            </label>
+        </div>
+    </div>
+
+    <div class="monitoring-actions">
+        <button type="submit" name="action" value="save" class="btn btn-primary">
+            <i class="bi bi-check-lg"></i> Save
+        </button>
+        <button type="submit" name="action" value="test" class="btn btn-secondary">
+            <i class="bi bi-send"></i> Save &amp; send test notification
+        </button>
+    </div>
+</form>
+{% endblock %}

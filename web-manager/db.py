@@ -85,6 +85,23 @@ def init_db() -> None:
                 attempts INTEGER NOT NULL
             )
         ''')
+        # Application settings (monitoring and alerts), as key / value.
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        ''')
+        # What the alert monitor last saw for each configuration, so that
+        # only changes (down, recovered, certificate threshold) are notified.
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS monitor_state (
+                conf_name TEXT PRIMARY KEY,
+                failures INTEGER NOT NULL DEFAULT 0,
+                alerted INTEGER NOT NULL DEFAULT 0,
+                cert_alert_level INTEGER
+            )
+        ''')
 
 
 def user_count() -> int:
@@ -263,3 +280,47 @@ def release_login_attempt(client: str) -> None:
     with _connect() as conn:
         conn.execute('UPDATE login_attempts SET attempts = attempts - 1 '
                      'WHERE client = ? AND attempts > 0', (client,))
+
+
+# ── Settings ──────────────────────────────────────────────────────────
+
+DEFAULT_SETTINGS = {
+    'health_check_mode': 'http',   # 'http' or 'tcp'
+    'alerts_enabled': '0',
+    'webhook_type': 'discord',     # discord, slack, ntfy or generic
+    'webhook_url': '',
+    'check_interval': '5',         # minutes between two alert checks
+    'failure_threshold': '2',      # failed checks in a row before a "down" alert
+    'cert_alert_days': '14',
+    'alert_recovery': '1',
+}
+
+
+def get_settings() -> dict:
+    with _connect() as conn:
+        rows = conn.execute('SELECT key, value FROM settings').fetchall()
+    return {**DEFAULT_SETTINGS, **{r['key']: r['value'] for r in rows if r['key'] in DEFAULT_SETTINGS}}
+
+
+def update_settings(values: dict) -> None:
+    with _connect() as conn:
+        conn.executemany('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)',
+                         [(k, str(v)) for k, v in values.items() if k in DEFAULT_SETTINGS])
+
+
+# ── Alert monitor state ───────────────────────────────────────────────
+
+def get_monitor_state() -> dict:
+    with _connect() as conn:
+        rows = conn.execute('SELECT * FROM monitor_state').fetchall()
+    return {r['conf_name']: dict(r) for r in rows}
+
+
+def save_monitor_state(states: dict) -> None:
+    """Replace the whole monitor state with {conf_name: {failures, alerted, cert_alert_level}}."""
+    with _connect() as conn:
+        conn.execute('DELETE FROM monitor_state')
+        conn.executemany(
+            'INSERT INTO monitor_state (conf_name, failures, alerted, cert_alert_level) '
+            'VALUES (?, ?, ?, ?)',
+            [(name, s['failures'], s['alerted'], s['cert_alert_level']) for name, s in states.items()])

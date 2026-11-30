@@ -13,7 +13,9 @@ A web application for managing an Nginx reverse proxy: create, edit, enable/disa
 - Enable / disable configurations without deleting them
 - "Service unavailable" (503) page for disabled or unknown domains, instead of falling through to another service
 - Clone an existing configuration as a starting point
-- Live backend reachability status per service
+- Live backend status per service: HTTP check (5xx = KO) or plain TCP check
+- Traffic over the last 24 hours from the access logs: requests per hour, 4xx / 5xx rates, busiest hosts
+- Alerts through a webhook (Discord, Slack, ntfy or generic JSON) when a backend goes down or comes back, and before a certificate expires
 - Access log viewer (last 50 lines) with in-page search
 - Backup and restore all configurations and certificates
 - Authentication: username + password, optional per-user TOTP (2FA)
@@ -153,6 +155,22 @@ docker logs reverse-proxy 2>&1 | grep fingerprint
 To regenerate it (for example after changing those names), delete both files and restart.
 
 > Upgrading from a version that published port `5000`: if you created a service entry that proxied the manager's domain to `<host>:5000`, delete it from the services list and set `MANAGER_DOMAIN` to that domain instead, with its certificate copied into `manager-ssl`. Otherwise use `https://<host>:8443`.
+
+## Monitoring and alerts
+
+The **Monitoring** page (top menu) sets how backends are checked and where alerts go.
+
+**Health checks.** In *HTTP* mode (default), the manager sends `GET` to each backend with the host's domain as `Host` header, like nginx does. A 5xx answer, a timeout or a refused connection is **KO**; 2xx, 3xx and 4xx are **OK** (the application answers, even if it wants a login). Backend certificates are not verified. In *TCP* mode, it only checks that the port accepts connections. Configurations without `proxy_pass` (such as an nginx status page) have no backend and are never counted as KO.
+
+**Traffic.** The home page reads each host's `access.log` (nginx *combined* format, as written by the generated configurations) and shows the requests of the last 24 hours. Only the end of each file is read, and the result is cached for a minute.
+
+**Alerts.** When enabled, a background check runs every *N* minutes (5 by default) and posts to the webhook:
+
+- a backend is **down** after *N* failed checks in a row (2 by default), once;
+- it is **back up** (can be turned off);
+- a certificate gets under the warning delay (14 days by default), then again at 7 days, 1 day and on expiry.
+
+Supported webhooks: Discord and Slack incoming webhooks, ntfy topic URLs (e.g. `https://ntfy.sh/my-topic`), and *generic JSON* (`{"title", "events", "text"}`). Use **Save & send test notification** to check the setup. Only one gunicorn worker runs the check at a time (file lock in the data volume).
 
 ## Authentication
 

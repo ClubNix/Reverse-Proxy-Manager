@@ -89,6 +89,51 @@
             {% endfor %}
         </ul>
     </div>
+    <div class="traffic" id="traffic">
+        <h3 class="section-title"><i class="bi bi-bar-chart"></i> Traffic <span class="section-title-note">last 24 hours</span></h3>
+        <div class="stats-grid stats-grid--3">
+            <div class="stat-card">
+                <div class="stat-label"><i class="bi bi-arrow-left-right"></i> Requests</div>
+                <div class="stat-value" id="traffic-total" data-loading>&hellip;</div>
+                <div class="stat-detail" id="traffic-hosts">&nbsp;</div>
+            </div>
+            <div class="stat-card stat-card--warn">
+                <div class="stat-label"><i class="bi bi-exclamation-circle"></i> Client errors (4xx)</div>
+                <div class="stat-value" id="traffic-4xx" data-loading>&hellip;</div>
+                <div class="stat-detail" id="traffic-4xx-rate">&nbsp;</div>
+            </div>
+            <div class="stat-card stat-card--ko">
+                <div class="stat-label"><i class="bi bi-x-octagon"></i> Server errors (5xx)</div>
+                <div class="stat-value" id="traffic-5xx" data-loading>&hellip;</div>
+                <div class="stat-detail" id="traffic-5xx-rate">&nbsp;</div>
+            </div>
+        </div>
+
+        <div class="chart-card">
+            <div class="chart-head">
+                <span class="chart-title">Requests per hour</span>
+                <div class="chart-legend">
+                    <span><i class="legend-dot legend-dot--up"></i> 1xx&ndash;3xx</span>
+                    <span><i class="legend-dot legend-dot--warn"></i> 4xx</span>
+                    <span><i class="legend-dot legend-dot--down"></i> 5xx</span>
+                </div>
+            </div>
+            <div class="chart" id="traffic-chart" role="img" aria-label="Requests per hour, by status class">
+                <div class="chart-empty">Loading&hellip;</div>
+            </div>
+            <div class="chart-axis" id="traffic-axis"></div>
+            <div class="chart-tooltip" id="traffic-tooltip" hidden></div>
+        </div>
+
+        <div class="traffic-table-wrap" id="traffic-table-wrap" hidden>
+            <table class="traffic-table">
+                <thead>
+                    <tr><th>Host</th><th>Requests</th><th>2xx</th><th>3xx</th><th>4xx</th><th>5xx</th><th>Errors</th></tr>
+                </thead>
+                <tbody id="traffic-table"></tbody>
+            </table>
+        </div>
+    </div>
 </section>
 
 <script id="enabled-hosts" type="application/json">{{ stats.enabled_names | tojson }}</script>
@@ -155,6 +200,125 @@
             upEl.title = downEl.title = 'Could not check backends';
             if (pending) pending.title = 'Unknown';
         });
+})();
+</script>
+<script>
+(function () {
+    const fmt = new Intl.NumberFormat();
+    const pct = function (n, total) { return total ? (100 * n / total).toFixed(n && n * 1000 < total ? 2 : 1) + ' %' : '0 %'; };
+    const $ = function (id) { return document.getElementById(id); };
+    function setValue(id, text) { const el = $(id); el.textContent = text; el.removeAttribute('data-loading'); }
+
+    fetch('{{ url_for("manager.api_traffic") }}')
+        .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+        .then(render)
+        .catch(function () {
+            ['traffic-total', 'traffic-4xx', 'traffic-5xx'].forEach(function (id) { setValue(id, '?'); });
+            $('traffic-chart').innerHTML = '<div class="chart-empty">Could not read the access logs.</div>';
+        });
+
+    function render(data) {
+        const t = data.totals;
+        setValue('traffic-total', fmt.format(data.total));
+        setValue('traffic-4xx', fmt.format(t['4xx']));
+        setValue('traffic-5xx', fmt.format(t['5xx']));
+        $('traffic-hosts').textContent = data.hosts.length + ' host' + (data.hosts.length === 1 ? '' : 's') + ' with traffic';
+        $('traffic-4xx-rate').textContent = pct(t['4xx'], data.total) + ' of requests';
+        $('traffic-5xx-rate').textContent = pct(t['5xx'], data.total) + ' of requests';
+        renderChart(data.hours);
+        renderTable(data.hosts);
+    }
+
+    function hourLabel(epoch) {
+        return new Date(epoch * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+
+    function renderChart(hours) {
+        const chart = $('traffic-chart');
+        const axis = $('traffic-axis');
+        const tip = $('traffic-tooltip');
+        const max = Math.max.apply(null, hours.map(function (h) { return h.ok + h['4xx'] + h['5xx']; }));
+        chart.innerHTML = '';
+        if (!max) {
+            chart.innerHTML = '<div class="chart-empty">No requests in the last 24 hours.</div>';
+            return;
+        }
+        const maxLabel = document.createElement('span');
+        maxLabel.className = 'chart-max';
+        maxLabel.textContent = fmt.format(max);
+        chart.appendChild(maxLabel);
+        hours.forEach(function (h, i) {
+            const total = h.ok + h['4xx'] + h['5xx'];
+            const col = document.createElement('div');
+            col.className = 'chart-col';
+            const bar = document.createElement('div');
+            bar.className = 'chart-bar';
+            bar.style.height = (100 * total / max) + '%';
+            [['5xx', 'down'], ['4xx', 'warn'], ['ok', 'up']].forEach(function (s) {
+                if (!h[s[0]]) return;
+                const seg = document.createElement('span');
+                seg.className = 'chart-seg chart-seg--' + s[1];
+                seg.style.flexGrow = h[s[0]];
+                bar.appendChild(seg);
+            });
+            col.appendChild(bar);
+            col.addEventListener('mouseenter', function () {
+                const end = i === hours.length - 1 ? 'now' : hourLabel(h.start + 3600);
+                tip.innerHTML = '';
+                const title = document.createElement('div');
+                title.className = 'chart-tooltip-title';
+                title.textContent = hourLabel(h.start) + ' – ' + end;
+                tip.appendChild(title);
+                [['Total', total, ''], ['1xx–3xx', h.ok, 'up'], ['4xx', h['4xx'], 'warn'], ['5xx', h['5xx'], 'down']].forEach(function (r) {
+                    const row = document.createElement('div');
+                    row.className = 'chart-tooltip-row';
+                    row.innerHTML = (r[2] ? '<i class="legend-dot legend-dot--' + r[2] + '"></i>' : '') + '<span></span><b></b>';
+                    row.querySelector('span').textContent = r[0];
+                    row.querySelector('b').textContent = fmt.format(r[1]);
+                    tip.appendChild(row);
+                });
+                tip.hidden = false;
+                const card = chart.parentNode.getBoundingClientRect();
+                const rect = col.getBoundingClientRect();
+                let left = rect.left - card.left + rect.width / 2 - tip.offsetWidth / 2;
+                left = Math.max(8, Math.min(left, card.width - tip.offsetWidth - 8));
+                tip.style.left = left + 'px';
+                col.classList.add('chart-col--hover');
+            });
+            col.addEventListener('mouseleave', function () {
+                tip.hidden = true;
+                col.classList.remove('chart-col--hover');
+            });
+            chart.appendChild(col);
+        });
+        axis.innerHTML = '';
+        hours.forEach(function (h, i) {
+            const label = document.createElement('span');
+            label.textContent = (i % 6 === 0) ? hourLabel(h.start) : '';
+            axis.appendChild(label);
+        });
+    }
+
+    function renderTable(hosts) {
+        const body = $('traffic-table');
+        body.innerHTML = '';
+        hosts.slice(0, 10).forEach(function (h) {
+            const tr = document.createElement('tr');
+            const errors = h['4xx'] + h['5xx'];
+            const cells = [h.name, fmt.format(h.requests), fmt.format(h['2xx']), fmt.format(h['3xx']),
+                           fmt.format(h['4xx']), fmt.format(h['5xx']), pct(errors, h.requests)];
+            cells.forEach(function (text, i) {
+                const td = document.createElement('td');
+                td.textContent = text;
+                if (i === 0) td.className = 'attention-name';
+                if (i === 5 && h['5xx']) td.className = 'cell-ko';
+                if (i === 6 && h['5xx'] * 20 > h.requests) td.className = 'cell-ko';
+                tr.appendChild(td);
+            });
+            body.appendChild(tr);
+        });
+        $('traffic-table-wrap').hidden = hosts.length === 0;
+    }
 })();
 </script>
 {% endif %}

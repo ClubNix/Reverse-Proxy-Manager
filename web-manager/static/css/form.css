@@ -65,6 +65,7 @@
 .field input[type="text"],
 .field input[type="email"],
 .field input[type="url"],
+.field input[type="number"],
 .field input[type="password"] {
     background: var(--bg-primary);
     border: 1px solid var(--border-color);
@@ -79,6 +80,7 @@
 .field input[type="text"]:focus,
 .field input[type="email"]:focus,
 .field input[type="url"]:focus,
+.field input[type="number"]:focus,
 .field input[type="password"]:focus {
     border-color: var(--accent);
     box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
@@ -247,4 +249,29 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
+}
+
+.radio-group--wrap {
+    flex-wrap: wrap;
+}
+.field-row {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0.75rem;
+    align-items: end;
+}
+.field .radio-option {
+    text-transform: none;
+    letter-spacing: normal;
+    font-weight: 500;
+}
+.settings-grid--top {
+    align-items: start;
+}
+@media (max-width: 576px) { .field-row { grid-template-columns: 1fr; } }
+.monitoring-actions {
+    grid-column: 1 / -1;
+    display: flex;
+    gap: 0.75rem;
+    flex-wrap: wrap;
 }

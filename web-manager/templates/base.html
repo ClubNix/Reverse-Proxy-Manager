@@ -34,6 +34,11 @@
                     </a>
                 </li>
                 <li class="nav-item">
+                    <a class="nav-link {% if request.endpoint == 'manager.monitoring_settings' %}active{% endif %}" href="{{ url_for('manager.monitoring_settings') }}">
+                        <i class="bi bi-activity"></i> Monitoring
+                    </a>
+                </li>
+                <li class="nav-item">
                     <a class="nav-link {% if request.endpoint in ('manager.backup', 'manager.backup_download', 'manager.backup_restore') %}active{% endif %}" href="{{ url_for('manager.backup') }}">
                         <i class="bi bi-archive"></i> Backup
                     </a>

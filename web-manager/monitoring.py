@@ -45,7 +45,7 @@ def _parse_line(line: bytes) -> tuple[float, int] | None:
     return ts, int(status)
 
 
-def _read_lines_backwards(path: str, block_size: int = 65536):
+def read_lines_backwards(path: str, block_size: int = 65536):
     """Yield the lines of a file from the last to the first, without loading it whole."""
     with open(path, 'rb') as f:
         f.seek(0, os.SEEK_END)
@@ -82,7 +82,7 @@ def compute_traffic(log_dir: str, conf_names: list, now: float | None = None, ho
             continue
         counts = {'name': name, 'requests': 0, '2xx': 0, '3xx': 0, '4xx': 0, '5xx': 0}
         try:
-            for line in _read_lines_backwards(path):
+            for line in read_lines_backwards(path):
                 parsed = _parse_line(line)
                 if parsed is None:
                     continue

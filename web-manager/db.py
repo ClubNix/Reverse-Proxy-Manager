@@ -49,6 +49,10 @@ def init_db() -> None:
         columns = {row['name'] for row in conn.execute('PRAGMA table_info(users)')}
         if 'totp_last_step' not in columns:
             conn.execute('ALTER TABLE users ADD COLUMN totp_last_step INTEGER')
+        # 'admin' (everything) or 'viewer' (read only). Accounts created
+        # before roles existed could do everything, so they stay admins.
+        if 'role' not in columns:
+            conn.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'")
         # Password-verified logins waiting for their TOTP code. Kept server
         # side so that replaying the session cookie cannot rewind their state.
         conn.execute('''
@@ -85,6 +89,19 @@ def init_db() -> None:
                 attempts INTEGER NOT NULL
             )
         ''')
+        # Who did what, shown on the Activity page.
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts REAL NOT NULL,
+                username TEXT NOT NULL,
+                ip TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL,
+                target TEXT NOT NULL DEFAULT '',
+                details TEXT NOT NULL DEFAULT ''
+            )
+        ''')
+        conn.execute('CREATE INDEX IF NOT EXISTS audit_log_ts ON audit_log (ts)')
         # Application settings (monitoring and alerts), as key / value.
         conn.execute('''
             CREATE TABLE IF NOT EXISTS settings (
@@ -124,15 +141,40 @@ def get_user_by_id(user_id: int) -> dict | None:
 def get_all_users() -> list:
     with _connect() as conn:
         rows = conn.execute(
-            'SELECT id, username, (totp_secret IS NOT NULL) as has_totp, created_at FROM users'
+            'SELECT id, username, role, (totp_secret IS NOT NULL) as has_totp, created_at FROM users'
         ).fetchall()
     return [dict(r) for r in rows]
 
 
-def create_user(username: str, password_hash: str) -> None:
+ROLES = ('admin', 'viewer')
+
+
+def create_user(username: str, password_hash: str, role: str = 'admin') -> None:
+    if role not in ROLES:
+        raise ValueError(f'Unknown role {role!r}')
     with _connect() as conn:
-        conn.execute('INSERT INTO users (username, password_hash) VALUES (?, ?)',
-                     (username, password_hash))
+        conn.execute('INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)',
+                     (username, password_hash, role))
+
+
+def set_user_role(user_id: int, role: str) -> bool:
+    """Change a user's role; refuses (False) to demote the last admin."""
+    if role not in ROLES:
+        raise ValueError(f'Unknown role {role!r}')
+    with _connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        if role != 'admin':
+            others = conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin' AND id != ?",
+                                  (user_id,)).fetchone()[0]
+            if others == 0:
+                return False
+        conn.execute('UPDATE users SET role = ? WHERE id = ?', (role, user_id))
+        return True
+
+
+def admin_count() -> int:
+    with _connect() as conn:
+        return conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'").fetchone()[0]
 
 
 def create_first_user(username: str, password_hash: str) -> bool:
@@ -326,3 +368,30 @@ def save_monitor_state(states: dict) -> None:
             'INSERT INTO monitor_state (conf_name, failures, alerted, cert_alert_level) '
             'VALUES (?, ?, ?, ?)',
             [(name, s['failures'], s['alerted'], s['cert_alert_level']) for name, s in states.items()])
+
+
+# ── Audit log ─────────────────────────────────────────────────────────
+
+AUDIT_RETENTION = 365 * 24 * 3600
+
+
+def add_audit(ts: float, username: str, ip: str, action: str, target: str = '', details: str = '') -> None:
+    with _connect() as conn:
+        conn.execute('INSERT INTO audit_log (ts, username, ip, action, target, details) '
+                     'VALUES (?, ?, ?, ?, ?, ?)', (ts, username, ip, action, target, details))
+        conn.execute('DELETE FROM audit_log WHERE ts < ?', (ts - AUDIT_RETENTION,))
+
+
+def get_audit(limit: int = 100, offset: int = 0, query: str = '') -> tuple[list, int]:
+    """Most recent entries first, optionally filtered on any text column; also returns the total."""
+    where, params = '', []
+    if query:
+        like = '%' + query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+        where = ("WHERE username LIKE ? ESCAPE '\\' OR ip LIKE ? ESCAPE '\\' OR action LIKE ? ESCAPE '\\' "
+                 "OR target LIKE ? ESCAPE '\\' OR details LIKE ? ESCAPE '\\'")
+        params = [like] * 5
+    with _connect() as conn:
+        total = conn.execute(f'SELECT COUNT(*) FROM audit_log {where}', params).fetchone()[0]
+        rows = conn.execute(f'SELECT * FROM audit_log {where} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?',
+                            params + [limit, offset]).fetchall()
+    return [dict(r) for r in rows], total

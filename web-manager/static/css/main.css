@@ -508,3 +508,24 @@ footer p {
         align-items: stretch;
     }
 }
+
+/* Activity page */
+.activity-table td { text-align: left; vertical-align: top; }
+.activity-table th { text-align: left; }
+.activity-table td:first-child { white-space: nowrap; }
+.activity-action { color: var(--text-primary); font-weight: 500; white-space: nowrap; }
+.activity-details { max-width: 360px; overflow-wrap: anywhere; color: var(--text-muted); }
+.activity-ip { color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.activity-row--login_failed .activity-action,
+.activity-row--letsencrypt_failed .activity-action,
+.activity-row--config_deleted .activity-action,
+.activity-row--user_deleted .activity-action { color: #fca5a5; }
+.pager {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+    margin-top: 1rem;
+    color: var(--text-secondary);
+    font-size: 0.875rem;
+}

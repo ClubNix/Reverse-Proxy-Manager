@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Not allowed &mdash; Reverse Proxy Manager{% endblock %}
+{% block content %}
+<div class="empty-state">
+    <i class="bi bi-lock"></i>
+    <p>Your account is read-only: only admins can do this.</p>
+    <a href="/" class="btn btn-secondary"><i class="bi bi-house-door"></i> Back to home</a>
+</div>
+{% endblock %}

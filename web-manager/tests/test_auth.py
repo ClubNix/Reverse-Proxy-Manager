@@ -345,15 +345,17 @@ def test_admin_cannot_delete_itself(logged_in_client):
     assert db.get_user('admin') is not None
 
 
-def test_non_admin_cannot_delete_users(client):
+def test_viewer_cannot_manage_users(client):
     add_user('admin')
     add_user('bob')
+    db.set_user_role(db.get_user('bob')['id'], 'viewer')
     client.post('/auth/login', data={'username': 'bob', 'password': 'secret'})
+    token = csrf(client)
 
-    response = client.post('/auth/users', data={
-        'csrf_token': users_csrf_token(client), 'action': 'delete', 'user_id': 1})
+    assert client.get('/auth/users').status_code == 403
+    response = client.post('/auth/users', data={'csrf_token': token, 'action': 'delete', 'user_id': 1})
 
-    assert b'Only the admin account can delete users.' in response.data
+    assert response.status_code == 403
     assert db.get_user('admin') is not None
 
 

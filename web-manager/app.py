@@ -30,6 +30,11 @@ with app.app_context():
     init_db()
 
 
+@app.errorhandler(403)
+def forbidden(e):
+    return render_template('403.html'), 403
+
+
 @app.route('/')
 @login_required
 def index():

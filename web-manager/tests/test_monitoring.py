@@ -34,12 +34,12 @@ def test_parse_line_handles_timezone_offset():
     assert monitoring._parse_line(b'garbage') is None
 
 
-def test_read_lines_backwards_crosses_block_boundaries(tmp_path):
+def testread_lines_backwards_crosses_block_boundaries(tmp_path):
     path = tmp_path / 'f.log'
     lines = [f'line {i}' for i in range(500)]
     path.write_text('\n'.join(lines) + '\n')
 
-    assert list(monitoring._read_lines_backwards(str(path), block_size=7)) == \
+    assert list(monitoring.read_lines_backwards(str(path), block_size=7)) == \
         [line.encode() for line in reversed(lines)]
 
 

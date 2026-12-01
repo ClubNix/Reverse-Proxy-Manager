@@ -68,6 +68,7 @@
             {% else %}
             <p class="acme-status">Not used: the certificate is self-signed or was uploaded.</p>
             {% endif %}
+            {% if current_user.is_admin %}
             <form method="POST" class="acme-actions">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="conf" value="{{ conf_infos.name }}">
@@ -86,6 +87,7 @@
                 </button>
                 {% endif %}
             </form>
+            {% endif %}
         </div>
     </div>
 </div>
@@ -199,15 +201,18 @@
             <button type="submit" name="action" value="view" class="btn-action btn-action--view" title="View details">
                 <i class="bi bi-eye"></i><span>View</span>
             </button>
+            {% if current_user.is_admin %}
             <button type="submit" name="action" value="edit" class="btn-action btn-action--edit" title="Edit configuration">
                 <i class="bi bi-pencil"></i><span>Edit</span>
             </button>
             <button type="submit" name="action" value="clone" class="btn-action btn-action--clone" title="Clone to new service">
                 <i class="bi bi-copy"></i><span>Clone</span>
             </button>
+            {% endif %}
             <button type="submit" name="action" value="logs" class="btn-action btn-action--logs" title="View access logs">
                 <i class="bi bi-terminal"></i><span>Logs</span>
             </button>
+            {% if current_user.is_admin %}
             <button type="submit" name="action" value="toggle" class="btn-action {% if status.enabled %}btn-action--disable{% else %}btn-action--enable{% endif %}"
                     title="{% if status.enabled %}Disable{% else %}Enable{% endif %} this configuration">
                 <i class="bi bi-{% if status.enabled %}pause-circle{% else %}play-circle{% endif %}"></i>
@@ -217,6 +222,7 @@
                     data-confirm="Permanently delete &quot;{{ item }}&quot;? This cannot be undone.">
                 <i class="bi bi-trash3"></i><span>Delete</span>
             </button>
+            {% endif %}
         </form>
     </div>
     {% endfor %}
@@ -225,9 +231,11 @@
 <div class="empty-state">
     <i class="bi bi-inbox"></i>
     <p>No configurations yet.</p>
+    {% if current_user.is_admin %}
     <a href="{{ url_for('manager.create') }}" class="btn btn-primary">
         <i class="bi bi-plus-circle"></i> Create your first service
     </a>
+    {% endif %}
 </div>
 {% endif %}
 

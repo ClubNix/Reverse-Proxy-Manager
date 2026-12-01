@@ -36,6 +36,20 @@
                 <input type="password" id="new_password" name="password"
                        required autocomplete="new-password">
             </div>
+            <div class="field">
+                <label>Role</label>
+                <div class="radio-group">
+                    <label class="radio-option">
+                        <input type="radio" name="role" value="admin" checked>
+                        <span class="radio-label"><i class="bi bi-shield-check"></i> Admin</span>
+                    </label>
+                    <label class="radio-option">
+                        <input type="radio" name="role" value="viewer">
+                        <span class="radio-label"><i class="bi bi-eye"></i> Read-only</span>
+                    </label>
+                </div>
+                <p class="field-hint">Read-only users see the dashboard, services, details and logs, but cannot change anything.</p>
+            </div>
             <div>
                 <button type="submit" class="btn btn-primary">
                     <i class="bi bi-person-plus"></i> Create user
@@ -64,14 +78,24 @@
                     {% if user.has_totp %}
                     <span class="badge badge--info"><i class="bi bi-shield-lock"></i> 2FA</span>
                     {% endif %}
+                    {% if user.role == 'viewer' %}
+                    <span class="badge badge--disabled">read-only</span>
+                    {% else %}
+                    <span class="badge badge--warning">admin</span>
+                    {% endif %}
                 </div>
-                {% if current_user.id == 1 and user.id != current_user.id %}
-                <form method="POST">
+                {% if user.id != current_user.id %}
+                <form method="POST" class="users-row-actions">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <input type="hidden" name="action" value="delete">
                     <input type="hidden" name="user_id" value="{{ user.id }}">
-                    <button type="submit" class="btn-action btn-action--delete"
-                            data-username="{{ user.username }}"
+                    <input type="hidden" name="role" value="{{ 'admin' if user.role == 'viewer' else 'viewer' }}">
+                    <button type="submit" name="action" value="set_role" class="btn-action btn-action--view"
+                            title="{{ 'Make admin' if user.role == 'viewer' else 'Make read-only' }}">
+                        <i class="bi bi-{{ 'shield-check' if user.role == 'viewer' else 'eye' }}"></i>
+                        <span>{{ 'Make admin' if user.role == 'viewer' else 'Make read-only' }}</span>
+                    </button>
+                    <button type="submit" name="action" value="delete" class="btn-action btn-action--delete"
+                            data-username="{{ user.username }}" title="Delete user"
                             onclick="return confirm('Delete user &quot;' + this.dataset.username + '&quot;?')">
                         <i class="bi bi-trash3"></i>
                     </button>

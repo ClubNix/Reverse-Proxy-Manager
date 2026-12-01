@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import io
 import secrets
+from functools import wraps
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
@@ -20,7 +21,8 @@ from db import (user_count, get_user, get_user_by_id, get_all_users,
                 delete_totp_pending, reserve_totp_attempt, release_totp_attempt,
                 create_auth_session, get_auth_session_user, delete_auth_session,
                 delete_user_auth_sessions, reserve_login_attempt, release_login_attempt,
-                claim_totp_step)
+                claim_totp_step, set_user_role, ROLES)
+import audit
 
 bp = Blueprint('auth', __name__, url_prefix='/auth')
 login_manager = LoginManager()
@@ -52,10 +54,15 @@ class User(UserMixin):
         self.username = data['username']
         self.password_hash = data['password_hash']
         self.totp_secret = data['totp_secret']
+        self.role = data.get('role') or 'admin'
 
     @property
     def has_totp(self) -> bool:
         return bool(self.totp_secret)
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == 'admin'
 
     def get_id(self) -> str:
         # Stored in the session and remember-me cookies: the user id plus
@@ -90,6 +97,16 @@ def _revoke_other_sessions(user_id: int) -> None:
     """End every session of the user, then keep this browser logged in."""
     delete_user_auth_sessions(user_id)
     _start_session(get_user_by_id(user_id))
+
+
+def admin_required(view):
+    """Like login_required, and answer 403 to users who are not admins."""
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not current_user.is_admin:
+            abort(403)
+        return view(*args, **kwargs)
+    return login_required(wrapped)
 
 
 @login_manager.unauthorized_handler
@@ -140,6 +157,8 @@ def login():
             data['password_hash'] if data else _DUMMY_PASSWORD_HASH, password)
         if data and password_ok:
             release_login_attempt(client)
+            if not data['totp_secret']:
+                audit.record('login', username=data['username'])
             if data['totp_secret']:
                 token = secrets.token_urlsafe(32)
                 create_totp_pending(token, data['id'],
@@ -152,11 +171,13 @@ def login():
             next_url = _safe_next_url(request.form.get('next') or request.args.get('next'))
             return redirect(next_url)
         error = 'Invalid username or password.'
+        audit.record('login_failed', details=f'username: {username[:100]}', username='-')
 
     return render_template('login.html', error=error, next=request.args.get('next', ''))
 
 
 def _finish_totp_login(token: str, data: dict):
+    audit.record('login', details='with 2FA', username=data['username'])
     delete_totp_pending(token)
     session.pop('totp_pending', None)
     next_url = _safe_next_url(session.pop('totp_next', None))
@@ -224,6 +245,7 @@ def logout():
     # another site cannot end the session.
     if current_user.session_token:
         delete_auth_session(current_user.session_token)
+    audit.record('logout')
     logout_user()
     session.pop('csrf_token', None)
     return redirect(url_for('auth.login'))
@@ -297,6 +319,7 @@ def settings():
                 message = 'Passwords do not match.'
             else:
                 update_password(current_user.id, generate_password_hash(new_pw))
+                audit.record('password_changed', target=current_user.username)
                 _revoke_other_sessions(current_user.id)
                 message = 'Password updated successfully.'
                 success = True
@@ -308,6 +331,7 @@ def settings():
                 message = 'Password is incorrect.'
             else:
                 set_totp_secret(current_user.id, None)
+                audit.record('totp_disabled', target=current_user.username)
                 _revoke_other_sessions(current_user.id)
                 message = 'Two-factor authentication disabled.'
                 success = True
@@ -336,6 +360,7 @@ def totp_setup():
             # The enrollment code cannot be replayed to log in.
             claim_totp_step(current_user.id, otp.timecode(when))
             session.pop('totp_setup_secret', None)
+            audit.record('totp_enabled', target=current_user.username)
             _revoke_other_sessions(current_user.id)
             return redirect(url_for('auth.settings'))
         else:
@@ -400,37 +425,51 @@ def check_csrf_token() -> None:
 # ── User management ───────────────────────────────────────────────────
 
 @bp.route('/users', methods=['GET', 'POST'])
-@login_required
+@admin_required
 def users():
     message = None
     success = False
 
     if request.method == 'POST':
         action = request.form.get('action')
+        role = request.form.get('role', 'admin')
 
         if action == 'add':
             username = request.form.get('username', '').strip()
             password = request.form.get('password', '')
             if not username or not password:
                 message = 'Username and password are required.'
+            elif role not in ROLES:
+                message = 'Invalid role.'
             elif get_user(username):
                 message = f'User "{username}" already exists.'
             else:
-                create_user(username, generate_password_hash(password))
+                create_user(username, generate_password_hash(password), role)
+                audit.record('user_created', target=username, details=f'role: {role}')
                 message = f'User "{username}" created.'
                 success = True
 
-        elif action == 'delete':
-            if current_user.id != 1:
-                message = 'Only the admin account can delete users.'
+        elif action in ('delete', 'set_role'):
+            user_id = request.form.get('user_id', '')
+            target = get_user_by_id(int(user_id)) if user_id.isdigit() else None
+            if not target:
+                message = 'User not found.'
+            elif target['id'] == current_user.id:
+                message = ('You cannot delete your own account.' if action == 'delete'
+                           else 'You cannot change your own role.')
+            elif action == 'delete':
+                delete_user(target['id'])
+                audit.record('user_deleted', target=target['username'])
+                message = f'User "{target["username"]}" deleted.'
+                success = True
+            elif role not in ROLES:
+                message = 'Invalid role.'
+            elif set_user_role(target['id'], role):
+                audit.record('user_role_changed', target=target['username'], details=f'role: {role}')
+                message = f'"{target["username"]}" is now {role}.'
+                success = True
             else:
-                user_id = int(request.form.get('user_id'))
-                if user_id == current_user.id:
-                    message = 'You cannot delete your own account.'
-                else:
-                    delete_user(user_id)
-                    message = 'User deleted.'
-                    success = True
+                message = 'At least one admin is required.'
 
-    return render_template('users.html', users=get_all_users(),
+    return render_template('users.html', users=get_all_users(), roles=ROLES,
                            message=message, success=success)

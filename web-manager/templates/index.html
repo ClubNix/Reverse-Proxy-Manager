@@ -14,6 +14,7 @@
                 <span>Manage</span>
                 <i class="bi bi-arrow-right hero-btn-arrow"></i>
             </a>
+            {% if current_user.is_admin %}
             <a href="{{ url_for('manager.create') }}" class="hero-btn">
                 <i class="bi bi-plus-circle"></i>
                 <span>Create</span>
@@ -24,6 +25,7 @@
                 <span>Backup</span>
                 <i class="bi bi-arrow-right hero-btn-arrow"></i>
             </a>
+            {% endif %}
         </div>
     </div>
 </div>

@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Activity &mdash; Reverse Proxy Manager{% endblock %}
+{% block content %}
+<div class="page-header">
+    <h2 class="page-title"><i class="bi bi-clock-history"></i> Activity</h2>
+    <p class="page-subtitle">Who changed what, kept for one year.</p>
+</div>
+
+<form method="GET" class="search-bar">
+    <i class="bi bi-search"></i>
+    <input type="text" id="conf-search" name="q" value="{{ query }}" placeholder="Filter by user, IP, action or configuration…"
+           autocomplete="off" spellcheck="false">
+    <span class="search-count">{{ total }} entr{{ 'y' if total == 1 else 'ies' }}</span>
+</form>
+
+{% if entries %}
+<div class="traffic-table-wrap">
+    <table class="traffic-table activity-table">
+        <thead>
+            <tr><th>When</th><th>User</th><th>Action</th><th>Target</th><th>Details</th><th>IP</th></tr>
+        </thead>
+        <tbody>
+            {% for e in entries %}
+            <tr class="activity-row activity-row--{{ e.action }}">
+                <td><time datetime="{{ e.iso }}" title="{{ e.iso }}">{{ e.iso[:16] | replace('T', ' ') }} UTC</time></td>
+                <td>{{ e.username }}</td>
+                <td><span class="activity-action">{{ e.label }}</span></td>
+                <td class="attention-name">{{ e.target }}</td>
+                <td class="activity-details">{{ e.details }}</td>
+                <td class="activity-ip">{{ e.ip }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% if pages > 1 %}
+<nav class="pager">
+    {% if page > 1 %}<a class="btn btn-secondary" href="{{ url_for('manager.activity', q=query, page=page - 1) }}"><i class="bi bi-chevron-left"></i> Newer</a>{% endif %}
+    <span>Page {{ page }} / {{ pages }}</span>
+    {% if page < pages %}<a class="btn btn-secondary" href="{{ url_for('manager.activity', q=query, page=page + 1) }}">Older <i class="bi bi-chevron-right"></i></a>{% endif %}
+</nav>
+{% endif %}
+{% else %}
+<div class="empty-state">
+    <i class="bi bi-inbox"></i>
+    <p>{{ 'No matching activity.' if query else 'No activity recorded yet.' }}</p>
+</div>
+{% endif %}
+
+<script>
+// Show times in the browser's time zone
+document.querySelectorAll('time[datetime]').forEach(function (t) {
+    t.textContent = new Date(t.getAttribute('datetime')).toLocaleString([], {
+        year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+});
+</script>
+{% endblock %}

@@ -400,3 +400,9 @@
     border-color: var(--border-color);
     margin: 0.375rem 0;
 }
+
+.users-row-actions {
+    display: flex;
+    gap: 0.4rem;
+    align-items: center;
+}

@@ -18,11 +18,13 @@ A web application for managing an Nginx reverse proxy: create, edit, enable/disa
 - Live backend status per service: HTTP check (5xx = KO) or plain TCP check
 - Traffic over the last 24 hours from the access logs: requests per hour, 4xx / 5xx rates, busiest hosts
 - Alerts through a webhook (Discord, Slack, ntfy or generic JSON) when a backend goes down or comes back, and before a certificate expires
-- Access log viewer (last 50 lines) with in-page search
+- Access log viewer (last 50 lines, read from the end of the file) with in-page search
 - Backup and restore all configurations and certificates
 - Authentication: username + password, optional per-user TOTP (2FA)
 - 30-day persistent sessions
-- User management via web UI and CLI
+- User management via web UI and CLI, with admin and read-only roles
+- Activity log: who logged in, created, edited, deleted or toggled what, and when
+- Works offline: icons are served by the web manager itself
 - Dark theme UI
 
 ## Quick start
@@ -231,9 +233,20 @@ After upgrading from a version without server-side sessions, everyone has to log
 
 ### User management — web UI
 
-The **Users** page (navbar link) lists all accounts. The admin account (first user created) can add and delete other users.
+The **Users** page (navbar link) lists all accounts. Admins can add and delete users and change their role:
+
+| Role | Can |
+| --- | --- |
+| **Admin** | Everything. |
+| **Read-only** | See the home page, the services list, their details and access logs. Cannot create, edit, enable/disable, delete or clone services, request certificates, download or restore backups, or open the Monitoring, Users and Activity pages. |
+
+The first user is an admin, and users created by older versions keep full access as admins. There is always at least one admin: you cannot change your own role or delete yourself, and the CLI refuses to demote or delete the last admin. A role change applies on the user's next page load.
 
 Each user can manage their own password and TOTP settings from the **Settings** dropdown in the top-right of the navbar.
+
+### Activity
+
+The **Activity** page (admins only) lists who did what and when, with the client IP: logins and failed logins, password and 2FA changes, user and role changes, created / edited / deleted / enabled / disabled services, Let's Encrypt requests and results, backups, restores and monitoring settings changes. Entries are kept for one year and can be filtered by user, IP, action or service.
 
 ### User management — CLI
 
@@ -246,7 +259,8 @@ docker exec -it web-manager python manage_users.py <command>
 | Command | Description |
 | --- | --- |
 | `list` | List all users |
-| `add <username>` | Create a new user (prompts for password) |
+| `add <username> [admin\|viewer]` | Create a new user (prompts for password); admin by default |
+| `role <username> admin\|viewer` | Change a user's role (`viewer` = read-only) |
 | `passwd <username>` | Change a user's password |
 | `delete <username>` | Delete a user |
 | `reset-totp <username>` | Disable TOTP for a user |

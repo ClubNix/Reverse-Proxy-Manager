@@ -17,6 +17,7 @@ import subprocess
 import threading
 import time
 
+import audit
 import db
 
 logger = logging.getLogger('web_manager')
@@ -145,6 +146,7 @@ def issue(handler, domain: str, force: bool = False) -> tuple[bool, str]:
             message = '\n'.join(output[-8:]) or f'certbot failed (exit code {result.returncode})'
             logger.error(f"Let's Encrypt request for {domain} failed: {message}")
             write_status(handler, domain, 'error', message, staging)
+            audit.record('letsencrypt_failed', domain, message.splitlines()[-1], username='system')
             return False, message
         live = os.path.join(certbot_dir(), 'live', domain)
         try:
@@ -162,6 +164,7 @@ def issue(handler, domain: str, force: bool = False) -> tuple[bool, str]:
         write_status(handler, domain, 'valid', 'Certificate issued' + (' (staging)' if staging else ''),
                      staging)
         logger.info(f"Let's Encrypt certificate installed for {domain}")
+        audit.record('letsencrypt_issued', domain, 'staging' if staging else '', username='system')
         return True, ''
 
 

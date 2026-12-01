@@ -1,6 +1,8 @@
 import flask
 from flask import Blueprint, render_template, request, send_from_directory, jsonify, session, abort
 from flask_login import login_required, current_user
+
+from blueprints.auth import admin_required
 import hmac
 import ipaddress
 import http.client
@@ -21,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
 
+import audit
 import db
 import letsencrypt
 import monitoring
@@ -621,12 +624,16 @@ server {
             conn.close()
 
     def get_log_tail(self, conf_name: str, lines: int = 200) -> str | None:
+        """Last `lines` lines of the access log, read from the end of the file."""
         log_path = f'{self.app_log_path}/{conf_name}/access.log'
         if not os.path.exists(log_path):
             return None
-        with open(log_path, 'r', errors='replace') as f:
-            all_lines = f.readlines()
-        return ''.join(all_lines[-lines:])
+        tail = []
+        for line in monitoring.read_lines_backwards(log_path):
+            tail.append(line)
+            if len(tail) >= lines:
+                break
+        return ''.join(line.decode('utf-8', errors='replace') + '\n' for line in reversed(tail))
 
     # ── Backup & restore ──────────────────────────────────────────────
 
@@ -770,6 +777,8 @@ def manage() -> str | flask.Response:
     conf_status = handler.get_all_conf_status()
 
     if request.method == 'POST':
+        if not current_user.is_admin and request.form.get('action') not in ('view', 'logs'):
+            abort(403)
         # Edit form submission
         if 'new_conf' in request.form:
             conf_name = request.form['conf_name']
@@ -783,6 +792,11 @@ def manage() -> str | flask.Response:
                 # A certificate chosen by hand replaces Let's Encrypt
                 letsencrypt.clear(handler, conf_name)
             check, status = handler.reload_nginx()
+            details = ('new certificate uploaded' if cert_path else
+                       'self-signed certificate renewed' if 'renew' in request.form else '')
+            if not check:
+                details = f'nginx rejected it: {status}'
+            audit.record('config_edited', conf_name, details)
             if not check:
                 return render_template('manage.html', conf_list=conf_list, conf_status=conf_status,
                                        message='Failed to reload Nginx — check configuration syntax',
@@ -814,6 +828,7 @@ def manage() -> str | flask.Response:
                                        message=message, success=success, error=error)
             if action == 'acme_stop':
                 letsencrypt.clear(handler, conf_name)
+                audit.record('letsencrypt_stopped', conf_name)
                 return show(f"\"{conf_name}\" no longer uses Let's Encrypt. The current certificate is "
                             "kept until you replace or renew it.", True)
             if not handler._is_enabled(conf_name):
@@ -830,6 +845,7 @@ def manage() -> str | flask.Response:
                 if not ok:
                     return show('Nginx failed to reload after adding the challenge location', False, status)
             letsencrypt.request_certificate(handler, conf_name, force=request.form.get('force') == '1')
+            audit.record('letsencrypt_requested', conf_name)
             return show(f"Requesting a Let's Encrypt certificate for \"{conf_name}\". "
                         "Open its details again in a moment to see the result.", True)
 
@@ -839,6 +855,7 @@ def manage() -> str | flask.Response:
             except ValueError:
                 return render_template('manage.html', conf_list=conf_list, conf_status=conf_status,
                                        message='Invalid configuration name', success=False)
+            audit.record('config_deleted', conf_name)
             conf_list = handler.get_conf_list()
             conf_status = handler.get_all_conf_status()
             return render_template('manage.html', conf_list=conf_list, conf_status=conf_status,
@@ -857,9 +874,11 @@ def manage() -> str | flask.Response:
         elif action == 'toggle':
             if handler._is_enabled(conf_name):
                 handler.disable_conf(conf_name)
+                audit.record('config_disabled', conf_name)
                 msg = f'"{conf_name}" disabled'
             else:
                 handler.enable_conf(conf_name)
+                audit.record('config_enabled', conf_name)
                 msg = f'"{conf_name}" enabled'
             handler.reload_nginx()
             conf_list = handler.get_conf_list()
@@ -906,7 +925,7 @@ def _read_create_options(form) -> tuple[dict | None, str | None]:
 
 
 @bp.route('/create', methods=['GET', 'POST'])
-@login_required
+@admin_required
 def create() -> str:
     if request.method == 'POST':
         handler = ReverseProxyManager()
@@ -962,30 +981,40 @@ def create() -> str:
             return fail('Nginx rejected the configuration, so it was not created', error=status)
 
         message = f'"{domain}" created successfully'
+        details = [f'backend: {service_type}://{server}']
+        details += [name for name, on in (('no HTTPS redirect', not options['force_https']),
+                                          ('WebSocket', options['websocket']),
+                                          ('IP allowlist', options['allow_ips']),
+                                          ('basic auth', options['basic_auth_user'])) if on]
+        if options['max_body_size']:
+            details.append(f'max upload {options["max_body_size"]}')
+        audit.record('config_created', domain, ', '.join(details))
         if use_acme:
             letsencrypt.request_certificate(handler, domain)
+            audit.record('letsencrypt_requested', domain)
             message += " — requesting a Let's Encrypt certificate (see its details in Manage)"
         return render_template('create.html', message=message, success=True)
     return render_template('create.html')
 
 
 @bp.route('/backup', methods=['GET'])
-@login_required
+@admin_required
 def backup() -> str:
     return render_template('backup.html')
 
 
 @bp.route('/backup/download', methods=['GET'])
-@login_required
+@admin_required
 def backup_download() -> flask.Response:
     handler = ReverseProxyManager()
     handler.backup_nginx()
+    audit.record('backup_downloaded')
     return send_from_directory(directory=f'{handler.app_scripts_path}',
                                path='nginx.tar.gz', as_attachment=True)
 
 
 @bp.route('/backup/restore', methods=['POST'])
-@login_required
+@admin_required
 def backup_restore() -> str:
     handler = ReverseProxyManager()
     if 'backup_file' not in request.files or not request.files['backup_file'].filename:
@@ -995,6 +1024,7 @@ def backup_restore() -> str:
         return render_template('backup.html', message='File must be a .tar.gz archive', success=False)
     try:
         handler.restore_backup(f)
+        audit.record('backup_restored', details=f.filename)
         check, status = handler.reload_nginx()
         if not check:
             return render_template('backup.html',
@@ -1054,7 +1084,7 @@ def _read_monitoring_form(form) -> tuple[dict | None, str | None]:
 
 
 @bp.route('/monitoring', methods=['GET', 'POST'])
-@login_required
+@admin_required
 def monitoring_settings() -> str:
     message, success = None, False
     settings = db.get_settings()
@@ -1064,7 +1094,10 @@ def monitoring_settings() -> str:
             message = error
             settings = {**settings, **{k: v for k, v in request.form.items() if k in settings}}
         else:
+            changed = sorted(k for k, v in values.items() if settings.get(k) != v)
             db.update_settings(values)
+            if changed:
+                audit.record('settings_changed', details=', '.join(changed))
             settings = db.get_settings()
             if request.form.get('action') == 'test':
                 try:
@@ -1078,3 +1111,21 @@ def monitoring_settings() -> str:
                 message, success = 'Settings saved', True
     return render_template('monitoring.html', settings=settings, message=message, success=success,
                            webhook_types=monitoring.WEBHOOK_TYPES)
+
+
+ACTIVITY_PAGE_SIZE = 50
+
+
+@bp.route('/activity', methods=['GET'])
+@admin_required
+def activity() -> str:
+    query = request.args.get('q', '').strip()[:100]
+    page = request.args.get('page', '1')
+    page = max(1, int(page)) if page.isdigit() else 1
+    entries, total = db.get_audit(ACTIVITY_PAGE_SIZE, (page - 1) * ACTIVITY_PAGE_SIZE, query)
+    for e in entries:
+        e['label'] = audit.ACTIONS.get(e['action'], e['action'])
+        e['iso'] = datetime.fromtimestamp(e['ts'], timezone.utc).isoformat()
+    pages = max(1, -(-total // ACTIVITY_PAGE_SIZE))
+    return render_template('activity.html', entries=entries, total=total, query=query,
+                           page=min(page, pages), pages=pages)

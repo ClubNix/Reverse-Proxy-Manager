@@ -126,6 +126,56 @@ class ReverseProxyManager:
                 logger.info('Reloading Nginx')
                 return True, 'OK'
 
+    # ── Changes with rollback ─────────────────────────────────────────
+
+    @staticmethod
+    def _snapshot_files(paths) -> dict:
+        """Current content of each path (None if it does not exist)."""
+        snapshot = {}
+        for path in paths:
+            try:
+                with open(path, 'rb') as f:
+                    snapshot[path] = f.read()
+            except FileNotFoundError:
+                snapshot[path] = None
+        return snapshot
+
+    @staticmethod
+    def _restore_files(snapshot: dict) -> None:
+        for path, content in snapshot.items():
+            if content is None:
+                if os.path.exists(path):
+                    os.remove(path)
+            else:
+                with open(path, 'wb') as f:
+                    f.write(content)
+
+    def conf_files(self, conf_name: str, certificate: bool = True) -> list:
+        """Files a change to `conf_name` may touch: both conf states, and its certificate."""
+        paths = [f'{self.app_conf_path}/{conf_name}.conf', f'{self.app_conf_path}/{conf_name}.conf.disabled']
+        if certificate:
+            paths += [f'{self.app_ssl_path}/{conf_name}.crt', f'{self.app_ssl_path}/{conf_name}.key']
+        return paths
+
+    def apply_and_reload(self, change, paths) -> tuple[bool, str]:
+        """Run `change()`, which may only modify `paths`, then reload nginx.
+
+        If nginx rejects the result, put the files back as they were and check
+        again, so a bad change never stays in place to block later reloads.
+        """
+        snapshot = self._snapshot_files(paths)
+        try:
+            change()
+        except Exception:
+            self._restore_files(snapshot)
+            raise
+        ok, error = self.reload_nginx()
+        if not ok:
+            logger.warning('Nginx rejected the change, restoring the previous files')
+            self._restore_files(snapshot)
+            self.reload_nginx()
+        return ok, error
+
     # ── Address validation ────────────────────────────────────────────
 
     def address_check(self, server: str) -> bool:
@@ -642,32 +692,62 @@ server {
             tar.add(self.app_nginx_path, arcname=os.path.basename(self.app_nginx_path))
         logger.info('Nginx configuration backed up')
 
-    def restore_backup(self, file_obj) -> None:
+    @staticmethod
+    def _replace_dir_contents(src: str, dst: str) -> None:
+        """Make `dst` hold a copy of `src`.
+
+        conf.d, certs (and nginx itself) are Docker volume mount points: they
+        cannot be removed (EBUSY), so their contents are replaced instead.
+        """
+        os.makedirs(dst, exist_ok=True)
+        for name in os.listdir(dst):
+            p = os.path.join(dst, name)
+            shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
+        for name in os.listdir(src):
+            s_path = os.path.join(src, name)
+            if os.path.isdir(s_path):
+                shutil.copytree(s_path, os.path.join(dst, name))
+            else:
+                shutil.copy2(s_path, os.path.join(dst, name))
+
+    def restore_backup(self, file_obj) -> tuple[bool, str]:
+        """Replace conf.d and certs with the archive's, then reload nginx.
+
+        If nginx rejects the restored configuration, the previous conf.d and
+        certs are put back. Returns reload_nginx()'s (ok, error).
+        """
         with tempfile.TemporaryDirectory() as tmp:
             archive_path = os.path.join(tmp, 'restore.tar.gz')
             file_obj.save(archive_path)
             with tarfile.open(archive_path, 'r:gz') as tar:
-                tar.extractall(path=tmp, filter='data')
-            extracted = os.path.join(tmp, 'nginx')
+                tar.extractall(path=os.path.join(tmp, 'new'), filter='data')
+            extracted = os.path.join(tmp, 'new', 'nginx')
             if not os.path.isdir(extracted):
                 raise ValueError('Invalid backup: nginx directory not found in archive')
-            # conf.d, certs (and nginx itself) are Docker volume mount points — we
-            # cannot rmtree them (EBUSY). Clear their contents file-by-file instead.
-            for subdir in ('conf.d', 'certs'):
-                src = os.path.join(extracted, subdir)
-                dst = os.path.join(self.app_nginx_path, subdir)
-                if not os.path.isdir(src):
-                    continue
-                os.makedirs(dst, exist_ok=True)
-                for name in os.listdir(dst):
-                    p = os.path.join(dst, name)
-                    shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
-                for name in os.listdir(src):
-                    shutil.copy2(os.path.join(src, name), os.path.join(dst, name))
+            subdirs = [d for d in ('conf.d', 'certs') if os.path.isdir(os.path.join(extracted, d))]
+            previous = os.path.join(tmp, 'previous')
+            for subdir in subdirs:
+                current = os.path.join(self.app_nginx_path, subdir)
+                if os.path.isdir(current):
+                    shutil.copytree(current, os.path.join(previous, subdir))
+                else:
+                    os.makedirs(os.path.join(previous, subdir))
+            for subdir in subdirs:
+                self._replace_dir_contents(os.path.join(extracted, subdir),
+                                           os.path.join(self.app_nginx_path, subdir))
             # Recreate per-domain log directories so nginx can open its log files
             for conf_name in self.get_conf_list():
                 os.makedirs(os.path.join(self.app_log_path, conf_name), exist_ok=True)
+            ok, error = self.reload_nginx()
+            if not ok:
+                logger.warning('Nginx rejected the restored backup, putting the previous files back')
+                for subdir in subdirs:
+                    self._replace_dir_contents(os.path.join(previous, subdir),
+                                               os.path.join(self.app_nginx_path, subdir))
+                self.reload_nginx()
+                return False, error
         logger.info('Nginx configuration restored from backup')
+        return True, 'OK'
 
     # ── Clone helper ──────────────────────────────────────────────────
 
@@ -787,22 +867,27 @@ def manage() -> str | flask.Response:
                 return render_template('manage.html', conf_list=conf_list, conf_status=conf_status,
                                        message='Configuration not found', success=False)
             cert_path, key_path = handler.handle_cert_key_upload(conf_name, request)
-            handler.edit_conf(conf_name, new_conf, cert_path, key_path)
-            if cert_path or 'renew' in request.form:
-                # A certificate chosen by hand replaces Let's Encrypt
-                letsencrypt.clear(handler, conf_name)
-            check, status = handler.reload_nginx()
+            renew = 'renew' in request.form
+
+            def change():
+                handler.edit_conf(conf_name, new_conf, cert_path, key_path)
+                if renew:
+                    handler.generate_ssl(conf_name)
+
+            check, status = handler.apply_and_reload(change, handler.conf_files(conf_name))
             details = ('new certificate uploaded' if cert_path else
-                       'self-signed certificate renewed' if 'renew' in request.form else '')
+                       'self-signed certificate renewed' if renew else '')
             if not check:
-                details = f'nginx rejected it: {status}'
+                details = f'nginx rejected it, previous version kept: {status}'
             audit.record('config_edited', conf_name, details)
             if not check:
                 return render_template('manage.html', conf_list=conf_list, conf_status=conf_status,
-                                       message='Failed to reload Nginx — check configuration syntax',
+                                       message='Nginx rejected the changes, so the previous version was kept. '
+                                               'Fix the configuration below and save again.',
                                        error=status, success=False, conf_edit=new_conf, conf_name=conf_name)
-            if 'renew' in request.form:
-                handler.generate_ssl(conf_name)
+            if cert_path or renew:
+                # A certificate chosen by hand replaces Let's Encrypt
+                letsencrypt.clear(handler, conf_name)
             conf_status = handler.get_all_conf_status()
             return render_template('manage.html', conf_list=conf_list, conf_status=conf_status,
                                    message='Configuration saved', success=True)
@@ -837,13 +922,17 @@ def manage() -> str | flask.Response:
                 return show("Let's Encrypt cannot issue wildcard certificates with the HTTP challenge", False)
             if (letsencrypt.read_status(handler, conf_name) or {}).get('status') == 'pending':
                 return show('A request is already running for this configuration', False)
-            changed, error = letsencrypt.ensure_challenge_location(handler, conf_name)
-            if error:
-                return show(error, False)
-            if changed:
-                ok, status = handler.reload_nginx()
-                if not ok:
-                    return show('Nginx failed to reload after adding the challenge location', False, status)
+            result = {}
+
+            def change():
+                result['changed'], result['error'] = letsencrypt.ensure_challenge_location(handler, conf_name)
+
+            ok, status = handler.apply_and_reload(change, handler.conf_files(conf_name, certificate=False))
+            if result['error']:
+                return show(result['error'], False)
+            if not ok:
+                return show('Nginx rejected the configuration with the challenge location added, '
+                            'so it was left unchanged', False, status)
             letsencrypt.request_certificate(handler, conf_name, force=request.form.get('force') == '1')
             audit.record('letsencrypt_requested', conf_name)
             return show(f"Requesting a Let's Encrypt certificate for \"{conf_name}\". "
@@ -872,19 +961,20 @@ def manage() -> str | flask.Response:
                                    log_content=log_content, log_conf_name=conf_name)
 
         elif action == 'toggle':
-            if handler._is_enabled(conf_name):
-                handler.disable_conf(conf_name)
-                audit.record('config_disabled', conf_name)
-                msg = f'"{conf_name}" disabled'
-            else:
-                handler.enable_conf(conf_name)
-                audit.record('config_enabled', conf_name)
-                msg = f'"{conf_name}" enabled'
-            handler.reload_nginx()
-            conf_list = handler.get_conf_list()
+            enabling = not handler._is_enabled(conf_name)
+            ok, status = handler.apply_and_reload(
+                lambda: handler.enable_conf(conf_name) if enabling else handler.disable_conf(conf_name),
+                handler.conf_files(conf_name, certificate=False))
+            word = 'enabled' if enabling else 'disabled'
             conf_status = handler.get_all_conf_status()
+            if not ok:
+                audit.record(f'config_{word}', conf_name, f'nginx rejected it, not {word}: {status}')
+                return render_template('manage.html', conf_list=conf_list, conf_status=conf_status,
+                                       message=f'Nginx rejected the configuration, so "{conf_name}" was not {word}',
+                                       error=status, success=False)
+            audit.record(f'config_{word}', conf_name)
             return render_template('manage.html', conf_list=conf_list, conf_status=conf_status,
-                                   message=msg, success=True)
+                                   message=f'"{conf_name}" {word}', success=True)
 
         elif action == 'clone':
             prefill = handler.parse_conf_for_clone(conf_name)
@@ -1023,13 +1113,14 @@ def backup_restore() -> str:
     if not f.filename.endswith('.tar.gz'):
         return render_template('backup.html', message='File must be a .tar.gz archive', success=False)
     try:
-        handler.restore_backup(f)
-        audit.record('backup_restored', details=f.filename)
-        check, status = handler.reload_nginx()
+        check, status = handler.restore_backup(f)
         if not check:
+            audit.record('backup_restored', details=f'{f.filename}: nginx rejected it, previous files kept')
             return render_template('backup.html',
-                                   message='Restored but Nginx failed to reload — check configurations',
+                                   message='Nginx rejected the configurations in this backup, '
+                                           'so the previous ones were kept',
                                    error=status, success=False)
+        audit.record('backup_restored', details=f.filename)
         return render_template('backup.html', message='Backup restored and Nginx reloaded', success=True)
     except Exception as e:
         logger.error(f'Restore failed: {e}')

@@ -149,16 +149,20 @@ def issue(handler, domain: str, force: bool = False) -> tuple[bool, str]:
             audit.record('letsencrypt_failed', domain, message.splitlines()[-1], username='system')
             return False, message
         live = os.path.join(certbot_dir(), 'live', domain)
-        try:
+
+        def install():
             shutil.copy(os.path.join(live, 'fullchain.pem'), f'{handler.app_ssl_path}/{domain}.crt')
             shutil.copy(os.path.join(live, 'privkey.pem'), f'{handler.app_ssl_path}/{domain}.key')
+
+        cert_files = [f'{handler.app_ssl_path}/{domain}.crt', f'{handler.app_ssl_path}/{domain}.key']
+        try:
+            ok, error = handler.apply_and_reload(install, cert_files)
         except OSError as e:
             message = f'Certificate issued but could not be installed: {e}'
             write_status(handler, domain, 'error', message, staging)
             return False, message
-        ok, error = handler.reload_nginx()
         if not ok:
-            message = f'Certificate installed but nginx failed to reload: {error}'
+            message = f'Nginx rejected the new certificate, the previous one was kept: {error}'
             write_status(handler, domain, 'error', message, staging)
             return False, message
         write_status(handler, domain, 'valid', 'Certificate issued' + (' (staging)' if staging else ''),

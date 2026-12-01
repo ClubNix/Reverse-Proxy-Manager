@@ -187,9 +187,23 @@ The **Options** section of the Create page:
 | IP allowlist | Only these IPs / networks may access the service (one per line); others get 403. |
 | Basic auth | Asks for a username and password before reaching the backend. The password is stored hashed (SHA-512 crypt) in `certs/<domain>.htpasswd`. |
 
-The backend can be an IP address or a host name, with an optional port and path (`192.168.1.10:8080`, `app:3000`, `nas.lan:5001/api`). nginx resolves host names when it loads its configuration, so the name must resolve from the containers (the Create page checks it from the web manager). If nginx rejects a new configuration, it is removed again so that it does not block later reloads.
+The backend can be an IP address or a host name, with an optional port and path (`192.168.1.10:8080`, `app:3000`, `nas.lan:5001/api`). nginx resolves host names when it loads its configuration, so the name must resolve from the containers (the Create page checks it from the web manager). Every change is checked with `nginx -t` before nginx reloads, and a change it rejects is undone (see *Safe changes* below).
 
 These options are written into the generated configuration; edit it in **Manage → Edit** to change them later. **Clone** copies them, except the basic auth password.
+
+## Safe changes
+
+A configuration that nginx rejects would make every later reload fail, for all services. So each change is checked with `nginx -t`, and if nginx rejects it, the files are put back as they were and nginx keeps running the previous version:
+
+| Change | When nginx rejects it |
+| --- | --- |
+| Create | The new configuration and its certificate are removed. |
+| Edit (including an uploaded certificate or a renewed self-signed one) | The previous configuration and certificate are restored; your edited text stays in the editor so you can fix it. |
+| Enable / disable | The configuration stays as it was. |
+| Let's Encrypt | The challenge location is not added / the previous certificate is kept. |
+| Restore backup | The previous `conf.d` and `certs` are put back. |
+
+The error from nginx is shown on the page and recorded on the Activity page.
 
 ## Monitoring and alerts
 

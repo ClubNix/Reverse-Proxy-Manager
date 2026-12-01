@@ -3,7 +3,7 @@
 {% block content %}
 <div class="page-header">
     <h2 class="page-title"><i class="bi bi-activity"></i> Monitoring</h2>
-    <p class="page-subtitle">How backends are checked, and where alerts are sent.</p>
+    <p class="page-subtitle">How backends are checked, where alerts are sent, and Let's Encrypt settings.</p>
 </div>
 
 {% if message %}
@@ -97,6 +97,31 @@
                 <input type="checkbox" name="alert_recovery" value="1" {% if settings.alert_recovery == '1' %}checked{% endif %}>
                 <span>Also notify when a backend is back up</span>
             </label>
+        </div>
+    </div>
+
+    <div class="settings-card">
+        <div class="settings-card-header">
+            <i class="bi bi-patch-check"></i>
+            <div>
+                <h3>Let's Encrypt</h3>
+                <p>Free trusted certificates, requested from a configuration's details in Manage, or when creating it.</p>
+            </div>
+        </div>
+        <div class="settings-form">
+            <div class="field">
+                <label for="acme_email">Account e-mail <span class="optional">optional</span></label>
+                <input type="email" id="acme_email" name="acme_email" value="{{ settings.acme_email }}"
+                       placeholder="admin@example.com" autocomplete="off">
+            </div>
+            <label class="checkbox-label">
+                <input type="checkbox" name="acme_staging" value="1" {% if settings.acme_staging == '1' %}checked{% endif %}>
+                <span>Use the staging server (untrusted test certificates, for trying the setup)</span>
+            </label>
+            <p class="field-hint">
+                Let's Encrypt checks the domain over HTTP: it must point to this reverse proxy and port 80 must be
+                reachable from the Internet. Certificates are renewed automatically 30 days before they expire.
+            </p>
         </div>
     </div>
 

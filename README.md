@@ -8,7 +8,9 @@ A web application for managing an Nginx reverse proxy: create, edit, enable/disa
 
 - Create and manage Nginx reverse proxy configurations
 - Home page dashboard: number of proxy hosts (enabled / disabled), backends OK / KO, certificate health and a "needs attention" list
-- Automatic self-signed SSL certificate generation per service
+- Automatic self-signed SSL certificate generation per service, or free trusted certificates from Let's Encrypt (issued and renewed automatically)
+- Backends by IP address or host name (e.g. a Docker service name)
+- Per-service options: HTTP to HTTPS redirect, WebSocket support, max upload size, IP allowlist, basic auth
 - Certificate expiry badges with visual warnings (7 / 30 day thresholds)
 - Enable / disable configurations without deleting them
 - "Service unavailable" (503) page for disabled or unknown domains, instead of falling through to another service
@@ -155,6 +157,37 @@ docker logs reverse-proxy 2>&1 | grep fingerprint
 To regenerate it (for example after changing those names), delete both files and restart.
 
 > Upgrading from a version that published port `5000`: if you created a service entry that proxied the manager's domain to `<host>:5000`, delete it from the services list and set `MANAGER_DOMAIN` to that domain instead, with its certificate copied into `manager-ssl`. Otherwise use `https://<host>:8443`.
+
+## Let's Encrypt
+
+Tick **Get a Let's Encrypt certificate** when creating a service, or open an existing one in **Manage → View** and click **Get a Let's Encrypt certificate**. The service starts with a self-signed certificate and switches to the Let's Encrypt one as soon as it is issued (usually within a minute); the result, or the error from Let's Encrypt, shows in the same panel and as an `LE` badge in the list.
+
+Requirements:
+
+- the domain's DNS points to this reverse proxy, and **port 80 is reachable from the Internet** (the HTTP-01 challenge is used, so wildcard domains are not supported);
+- the service is enabled.
+
+How it works: certbot runs in the web-manager container and writes the challenge files to `certs/acme-challenge/`, which every generated configuration serves under `/.well-known/acme-challenge/` on port 80 (configurations created by older versions get this location added when you first request a certificate). The certbot account and certificates are kept in the `data` volume. Certificates are renewed automatically 30 days before they expire (checked twice a day); a failed renewal is sent as an alert if alerts are on.
+
+Settings (**Monitoring** page): an optional account e-mail, and the **staging** server for testing the setup without hitting Let's Encrypt's rate limits (staging certificates are not trusted by browsers; switching back to production replaces them).
+
+Uploading a certificate or ticking **Renew certificate** (self-signed) in the edit panel stops Let's Encrypt for that service, as does **Stop using Let's Encrypt**.
+
+## Service options
+
+The **Options** section of the Create page:
+
+| Option | Effect |
+|---|---|
+| Redirect HTTP to HTTPS | On by default. When off, the service is also served over plain HTTP, without the HSTS header. |
+| WebSocket support | Forwards the `Upgrade` / `Connection` headers (HTTP/1.1 to the backend). |
+| Max upload size | `client_max_body_size`, e.g. `100m` (nginx default: `1m`). |
+| IP allowlist | Only these IPs / networks may access the service (one per line); others get 403. |
+| Basic auth | Asks for a username and password before reaching the backend. The password is stored hashed (SHA-512 crypt) in `certs/<domain>.htpasswd`. |
+
+The backend can be an IP address or a host name, with an optional port and path (`192.168.1.10:8080`, `app:3000`, `nas.lan:5001/api`). nginx resolves host names when it loads its configuration, so the name must resolve from the containers (the Create page checks it from the web manager). If nginx rejects a new configuration, it is removed again so that it does not block later reloads.
+
+These options are written into the generated configuration; edit it in **Manage → Edit** to change them later. **Clone** copies them, except the basic auth password.
 
 ## Monitoring and alerts
 

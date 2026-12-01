@@ -293,6 +293,8 @@ DEFAULT_SETTINGS = {
     'failure_threshold': '2',      # failed checks in a row before a "down" alert
     'cert_alert_days': '14',
     'alert_recovery': '1',
+    'acme_email': '',              # Let's Encrypt account e-mail (optional)
+    'acme_staging': '0',           # use the Let's Encrypt staging server
 }
 
 

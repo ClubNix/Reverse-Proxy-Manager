@@ -27,6 +27,10 @@ def touch_cert(rpm, name):
     '10.0.0.1:443/app',
     '10.0.0.1/some/path',
     '255.255.255.255:65535',
+    'example.com',
+    'app:8080',
+    'my_app-1:3000/api',
+    'nas.home.lan:5001',
 ])
 def test_address_check_accepts_valid_addresses(rpm, address):
     assert rpm.address_check(address)
@@ -34,8 +38,13 @@ def test_address_check_accepts_valid_addresses(rpm, address):
 
 @pytest.mark.parametrize('address', [
     '',
-    'example.com',
     '256.1.1.1',
+    '-bad.example.com',
+    'bad host',
+    'app:8080/x;evil',
+    'app:8080/{x}',
+    'app:8080/x"y',
+    'http://app:8080',
     '192.168.1',
     '192.168.1.10:0',
     '192.168.1.10:70000',
@@ -181,6 +190,11 @@ def test_get_conf_infos_and_clone_parse_created_conf(rpm):
         'description': 'My app',
         'allow_origin': 'https://x.fr',
         'service_type': 'https',
+        'force_https': True,
+        'websocket': False,
+        'max_body_size': '',
+        'allow_ips': [],
+        'basic_auth_user': '',
     }
 
 

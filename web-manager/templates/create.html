@@ -41,7 +41,7 @@
                 <div class="field field--required">
                     <label for="server">Backend server</label>
                     <input type="text" id="server" name="server"
-                           placeholder="127.0.0.1:5000" required
+                           placeholder="192.168.1.10:8080 or app:8080" required
                            value="{{ prefill.server if prefill else '' }}">
                 </div>
                 <div class="field">
@@ -72,7 +72,48 @@
                         <span class="radio-label"><i class="bi bi-lock"></i> HTTPS</span>
                     </label>
                 </div>
-                <p class="field-hint">Protocol used to reach your backend server. nginx always exposes HTTPS publicly.</p>
+                <p class="field-hint">Protocol used to reach your backend server. The backend can be an IP address or a host name (e.g. a Docker service name); a name must resolve from the web manager.</p>
+            </div>
+        </div>
+
+        <div class="create-divider">
+            <span>Options</span>
+        </div>
+
+        <div class="create-section">
+            <div class="option-checks">
+                <label class="checkbox-label">
+                    <input type="checkbox" name="force_https" value="1"
+                           {% if not prefill or prefill.force_https %}checked{% endif %}>
+                    <span>Redirect HTTP to HTTPS <span class="optional">— unchecked: also served over plain HTTP, without HSTS</span></span>
+                </label>
+                <label class="checkbox-label">
+                    <input type="checkbox" name="websocket" value="1"
+                           {% if prefill and prefill.websocket %}checked{% endif %}>
+                    <span>WebSocket support</span>
+                </label>
+            </div>
+            <div class="field-grid">
+                <div class="field">
+                    <label for="max_body_size">Max upload size <span class="optional">optional</span></label>
+                    <input type="text" id="max_body_size" name="max_body_size" placeholder="1m (nginx default)"
+                           value="{{ prefill.max_body_size if prefill and prefill.max_body_size else '' }}">
+                </div>
+                <div class="field">
+                    <label for="allow_ips">IP allowlist <span class="optional">optional</span></label>
+                    <textarea id="allow_ips" name="allow_ips" class="paste-area paste-area--short"
+                              placeholder="One per line, e.g. 192.168.1.0/24&#10;Empty: everyone">{% if prefill and prefill.allow_ips %}{% if prefill.allow_ips is string %}{{ prefill.allow_ips }}{% else %}{{ prefill.allow_ips | join('\n') }}{% endif %}{% endif %}</textarea>
+                </div>
+                <div class="field">
+                    <label for="basic_auth_user">Basic auth user <span class="optional">optional</span></label>
+                    <input type="text" id="basic_auth_user" name="basic_auth_user" autocomplete="off"
+                           value="{{ prefill.basic_auth_user if prefill and prefill.basic_auth_user else '' }}">
+                </div>
+                <div class="field">
+                    <label for="basic_auth_password">Basic auth password</label>
+                    <input type="password" id="basic_auth_password" name="basic_auth_password" autocomplete="new-password"
+                           placeholder="{{ 'Enter a password for the clone' if clone_source and prefill.basic_auth_user else '' }}">
+                </div>
             </div>
         </div>
 
@@ -81,6 +122,11 @@
         </div>
 
         <div class="create-section">
+            <label class="checkbox-label letsencrypt-check">
+                <input type="checkbox" name="letsencrypt" value="1"
+                       {% if prefill and prefill.letsencrypt %}checked{% endif %}>
+                <span>Get a Let's Encrypt certificate <span class="optional">— the domain must point here and port 80 be reachable from the Internet; a self-signed certificate is used until it is issued</span></span>
+            </label>
             <div class="field-grid field-grid--ssl">
                 <div class="field">
                     <label>Certificate <span class="optional">(.crt)</span></label>

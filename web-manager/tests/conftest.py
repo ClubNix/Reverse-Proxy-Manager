@@ -1,4 +1,5 @@
 import os
+import re
 import tempfile
 
 import pytest
@@ -70,3 +71,26 @@ def logged_in_client(client):
     db.create_user('admin', generate_password_hash('secret'))
     client.post('/auth/login', data={'username': 'admin', 'password': 'secret'})
     return client
+
+
+def csrf_token_from(client, url='/manager/create'):
+    """Read the CSRF token from the hidden field of a rendered manager form."""
+    page = client.get(url).get_data(as_text=True)
+    return re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
+
+
+@pytest.fixture
+def web(logged_in_client, fake_nginx):
+    """Logged-in client whose actions write into the temporary nginx folders.
+
+    Like a browser submitting the manager's forms, every POST carries the
+    CSRF token rendered in those forms.
+    """
+    token = csrf_token_from(logged_in_client)
+    post = logged_in_client.post
+
+    def post_with_csrf_token(*args, data=None, **kwargs):
+        return post(*args, data={**(data or {}), 'csrf_token': token}, **kwargs)
+
+    logged_in_client.post = post_with_csrf_token
+    return logged_in_client

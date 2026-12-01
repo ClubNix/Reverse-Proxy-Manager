@@ -55,6 +55,38 @@
             <p style="font-size:0.85rem;color:var(--text-muted);margin:0;">No certificate.</p>
             {% endif %}
         </div>
+        <div class="details-section">
+            <h4 class="details-section-title"><i class="bi bi-patch-check"></i> Let's Encrypt</h4>
+            {% set le = conf_infos.acme %}
+            {% if le %}
+            <p class="acme-status acme-status--{{ le.status }}">
+                {% if le.status == 'valid' %}<i class="bi bi-check-circle"></i> Managed by Let's Encrypt{% if le.staging %} (staging){% endif %}, renewed automatically.
+                {% elif le.status == 'pending' %}<i class="bi bi-hourglass-split"></i> Request in progress…
+                {% else %}<i class="bi bi-exclamation-triangle"></i> Last request failed:{% endif %}
+            </p>
+            {% if le.status == 'error' and le.message %}<pre class="acme-message">{{ le.message }}</pre>{% endif %}
+            {% else %}
+            <p class="acme-status">Not used: the certificate is self-signed or was uploaded.</p>
+            {% endif %}
+            <form method="POST" class="acme-actions">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="conf" value="{{ conf_infos.name }}">
+                {% if not le %}
+                <button type="submit" name="action" value="acme_request" class="btn btn-primary btn-sm">
+                    <i class="bi bi-patch-check"></i> Get a Let's Encrypt certificate
+                </button>
+                {% elif le.status != 'pending' %}
+                <input type="hidden" name="force" value="{{ '1' if le.status == 'valid' else '0' }}">
+                <button type="submit" name="action" value="acme_request" class="btn btn-secondary btn-sm">
+                    <i class="bi bi-arrow-repeat"></i> {{ 'Renew now' if le.status == 'valid' else 'Try again' }}
+                </button>
+                <button type="submit" name="action" value="acme_stop" class="btn btn-transparent btn-sm"
+                        data-confirm="Stop renewing this certificate with Let's Encrypt?">
+                    Stop using Let's Encrypt
+                </button>
+                {% endif %}
+            </form>
+        </div>
     </div>
 </div>
 {% endif %}
@@ -146,6 +178,10 @@
             {% endif %}
             {% if not status.enabled %}
             <span class="badge badge--disabled">disabled</span>
+            {% endif %}
+            {% if status.acme %}
+            <span class="badge {% if status.acme == 'error' %}badge--danger{% elif status.acme == 'pending' %}badge--warning{% else %}badge--ok{% endif %}"
+                  title="Let's Encrypt: {{ status.acme }}">LE{% if status.acme == 'pending' %} …{% elif status.acme == 'error' %} !{% endif %}</span>
             {% endif %}
             {% if status.days_left is not none %}
                 {% if status.days_left <= 7 %}

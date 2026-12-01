@@ -243,8 +243,25 @@ def monitor_once(handler_factory) -> list:
     return alerts
 
 
+RENEW_EVERY = 12 * 3600
+
+
+def renew_certificates(handler_factory) -> list:
+    """Renew Let's Encrypt certificates that are due, and alert on failures."""
+    import letsencrypt
+    failures = letsencrypt.renew_due(handler_factory())
+    settings = db.get_settings()
+    if failures and settings['alerts_enabled'] == '1' and settings['webhook_url']:
+        try:
+            send_notification(settings, 'Reverse Proxy Manager alert', failures)
+        except Exception as e:
+            logger.error(f'Could not send alert: {e}')
+    return failures
+
+
 def _monitor_loop(handler_factory, lock_path: str) -> None:
     lock_file = None
+    last_renewal = 0.0
     while True:
         if lock_file is None:
             # gunicorn runs several workers: only the one holding the lock
@@ -263,6 +280,13 @@ def _monitor_loop(handler_factory, lock_path: str) -> None:
                 delay = max(1, int(db.get_settings()['check_interval'])) * 60
             except Exception as e:
                 logger.error(f'Alert monitor cycle failed: {e}')
+            if time.time() - last_renewal >= RENEW_EVERY:
+                last_renewal = time.time()
+                try:
+                    renew_certificates(handler_factory)
+                except Exception as e:
+                    logger.error(f"Let's Encrypt renewal failed: {e}")
+            delay = min(delay, RENEW_EVERY)
         time.sleep(delay)
 
 

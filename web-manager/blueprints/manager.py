@@ -2,6 +2,7 @@ import flask
 from flask import Blueprint, render_template, request, send_from_directory, jsonify, session, abort
 from flask_login import login_required, current_user
 import hmac
+import ipaddress
 import http.client
 import logging
 import os
@@ -21,6 +22,7 @@ from cryptography import x509
 from cryptography.hazmat.backends import default_backend
 
 import db
+import letsencrypt
 import monitoring
 
 
@@ -51,10 +53,14 @@ class ReverseProxyManager:
         self.app_scripts_path = '/app/scripts'
         self.app_nginx_path = '/app/nginx'
         self.ip_pattern = r'^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$'
+        # Backend address: an IPv4 address or a host name (DNS name, or a
+        # Docker service name, which may contain underscores), then an
+        # optional port and path.
         self.addr_with_path_pattern = re.compile(
-            r'^(?P<host>(?:\d{1,3}\.){3}\d{1,3})'
+            r'^(?P<host>[A-Za-z0-9](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?'
+            r'(?:\.[A-Za-z0-9](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?)*)'
             r'(?::(?P<port>\d{1,5}))?'
-            r'(?P<path>/.*)?$'
+            r'(?P<path>/[^\s;{}\'"\\]*)?$'
         )
         self.ssl_conf = {
             'COUNTRY': os.getenv('SSL_COUNTRY', 'US'),
@@ -126,7 +132,10 @@ class ReverseProxyManager:
         host = m.group('host')
         port = m.group('port')
         path = m.group('path')
-        if not re.match(self.ip_pattern, host):
+        # Only digits and dots: it must be a valid IPv4 address, not a name
+        if re.fullmatch(r'[\d.]+', host) and not re.match(self.ip_pattern, host):
+            return False
+        if len(host) > 253:
             return False
         if port is not None:
             try:
@@ -137,6 +146,21 @@ class ReverseProxyManager:
         if path is not None and not path.startswith('/'):
             return False
         return True
+
+    def backend_resolves(self, server: str) -> bool:
+        """True if the backend host is an IP address or a name that resolves.
+
+        nginx resolves proxy_pass names when it loads its configuration and
+        refuses to reload if one is unknown, so check it before writing it.
+        """
+        m = self.addr_with_path_pattern.match(server.strip())
+        if not m:
+            return False
+        try:
+            socket.getaddrinfo(m.group('host'), None)
+            return True
+        except (socket.gaierror, UnicodeError):
+            return False
 
     # ── Config file helpers ───────────────────────────────────────────
 
@@ -226,6 +250,7 @@ class ReverseProxyManager:
             'server_name': server_name,
             'server': server,
             'certificate': cert_info,
+            'acme': letsencrypt.read_status(self, conf_name),
         }
 
     def edit_conf(self,
@@ -242,6 +267,15 @@ class ReverseProxyManager:
             os.remove(key_path)
         logger.info(f'Configuration {conf_name} edited')
 
+    ACME_WEBROOT_DIR = 'acme-challenge'
+
+    def acme_location(self) -> str:
+        """nginx location serving the Let's Encrypt HTTP-01 challenge files."""
+        return (f'location ^~ /.well-known/acme-challenge/ {{\n'
+                f'        root {self.real_ssl_path}/{self.ACME_WEBROOT_DIR};\n'
+                f'        default_type text/plain;\n'
+                f'    }}')
+
     def create_conf(self,
                     domain: str,
                     server: str,
@@ -249,57 +283,102 @@ class ReverseProxyManager:
                     service_type: str,
                     allow_origin: str = '*',
                     cert_path: str = None,
-                    key_path: str = None) -> None:
-        conf = rf"""
-    map $http_upgrade $connection_upgrade {{
-        default upgrade;
-        '' close;
-    }}
+                    key_path: str = None,
+                    options: dict | None = None) -> None:
+        """Write a new configuration.
 
-    # {description}
-    server {{
-        listen 80;
-        server_name {domain};
+        `options` (all optional): force_https (default True), websocket,
+        max_body_size (e.g. '100m'), allow_ips (list of IPs / CIDRs),
+        basic_auth_user and basic_auth_password.
+        """
+        options = options or {}
+        force_https = options.get('force_https', True)
+        acme = self.acme_location()
+
+        access = ''
+        if options.get('allow_ips'):
+            access = ''.join(f'        allow {ip};\n' for ip in options['allow_ips']) + '        deny all;\n\n'
+        if options.get('basic_auth_user'):
+            access += ('        auth_basic "Restricted";\n'
+                       f'        auth_basic_user_file {self.real_ssl_path}/{domain}.htpasswd;\n\n')
+        websocket = ''
+        if options.get('websocket'):
+            websocket = ('        proxy_http_version 1.1;\n'
+                         '        proxy_set_header Upgrade $http_upgrade;\n'
+                         '        proxy_set_header Connection $connection_upgrade;\n')
+        body_size = ''
+        if options.get('max_body_size'):
+            body_size = f'    client_max_body_size {options["max_body_size"]};\n\n'
+        hsts = ('    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;\n'
+                if force_https else '')
+
+        if force_https:
+            http_block = f"""
+server {{
+    listen 80;
+    server_name {domain};
+
+    {acme}
+    location / {{
         return 301 https://$host$request_uri;
     }}
-    server {{
-        listen 443 ssl;
+}}
+server {{
+    listen 443 ssl;
+"""
+        else:
+            http_block = """
+server {
+    listen 80;
+    listen 443 ssl;
+"""
+        conf = f"""map $http_upgrade $connection_upgrade {{
+    default upgrade;
+    '' close;
+}}
 
-        ssl_certificate {self.real_ssl_path}/{domain}.crt;
-        ssl_certificate_key {self.real_ssl_path}/{domain}.key;
+# {description}{http_block}
+    ssl_certificate {self.real_ssl_path}/{domain}.crt;
+    ssl_certificate_key {self.real_ssl_path}/{domain}.key;
 
-        server_name {domain};
+    server_name {domain};
 
-        error_log {self.real_log_path}/{domain}/error.log;
-        access_log {self.real_log_path}/{domain}/access.log;
+    error_log {self.real_log_path}/{domain}/error.log;
+    access_log {self.real_log_path}/{domain}/access.log;
 
-        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-        add_header X-Frame-Options "SAMEORIGIN";
-        add_header X-XSS-Protection "1; mode=block";
-        add_header X-Content-Type-Options "nosniff";
-        add_header Referrer-Policy "no-referrer";
-        add_header Access-Control-Allow-Origin "{allow_origin}";
-        add_header Cross-Origin-Embedder-Policy "require-corp";
-        add_header Cross-Origin-Opener-Policy "same-origin";
-        add_header Cross-Origin-Resource-Policy "same-site";
+{body_size}{hsts}    add_header X-Frame-Options "SAMEORIGIN";
+    add_header X-XSS-Protection "1; mode=block";
+    add_header X-Content-Type-Options "nosniff";
+    add_header Referrer-Policy "no-referrer";
+    add_header Access-Control-Allow-Origin "{allow_origin}";
+    add_header Cross-Origin-Embedder-Policy "require-corp";
+    add_header Cross-Origin-Opener-Policy "same-origin";
+    add_header Cross-Origin-Resource-Policy "same-site";
 
-        # add_header Permissions-Policy ();
-        add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: https: http:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'";
+    # add_header Permissions-Policy ();
+    add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: https: http:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'";
 
-        proxy_cookie_flags ~ secure httponly samesite=strict;
-
-        location / {{
-            proxy_set_header Host $host;
-            proxy_set_header X-Forwarded-Scheme $scheme;
-            proxy_set_header X-Forwarded-Proto $scheme;
-            proxy_set_header X-Forwarded-For $remote_addr;
-            proxy_set_header X-Real-IP $remote_addr;
-
-            proxy_pass {service_type}://{server};
-        }}
+    proxy_cookie_flags ~ secure httponly samesite=strict;
+"""
+        if not force_https:
+            conf += f"""
+    {acme}
+"""
+        conf += f"""
+    location / {{
+{access}        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Scheme $scheme;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+{websocket}
+        proxy_pass {service_type}://{server};
     }}
-    """
+}}
+"""
         os.makedirs(f'{self.app_log_path}/{domain}', exist_ok=True)
+        if options.get('basic_auth_user'):
+            self.write_htpasswd(domain, options['basic_auth_user'], options['basic_auth_password'])
         with open(f'{self.app_conf_path}/{domain}.conf', 'w') as f:
             f.write(conf)
         if cert_path and key_path:
@@ -310,6 +389,15 @@ class ReverseProxyManager:
         else:
             self.generate_ssl(domain)
         logger.info(f"Configuration {domain} created")
+
+    def write_htpasswd(self, conf_name: str, user: str, password: str) -> None:
+        """Write the basic auth file of a configuration (SHA-512 crypt, via openssl)."""
+        result = subprocess.run(['openssl', 'passwd', '-6', '-stdin'], input=password,
+                                capture_output=True, text=True, check=True, timeout=10)
+        path = f'{self.app_ssl_path}/{conf_name}.htpasswd'
+        with open(path, 'w') as f:
+            f.write(f'{user}:{result.stdout.strip()}\n')
+        os.chmod(path, 0o644)  # read by the nginx workers in the other container
 
     def generate_ssl(self, domain: str) -> None:
         ssl_conf = self.ssl_conf
@@ -359,7 +447,7 @@ class ReverseProxyManager:
             os.remove(self._conf_path(conf_name))
         except FileNotFoundError:
             pass
-        for ext in ['.crt', '.key']:
+        for ext in ['.crt', '.key', '.htpasswd', '.acme']:
             p = f'{self.app_ssl_path}/{conf_name}{ext}'
             if os.path.exists(p):
                 os.remove(p)
@@ -414,6 +502,7 @@ class ReverseProxyManager:
                 server_name = ''
             result[conf_name] = {
                 'enabled': self._is_enabled(conf_name),
+                'acme': (letsencrypt.read_status(self, conf_name) or {}).get('status'),
                 'days_left': expiry['days_left'],
                 'expiry': expiry['expiry'],
                 'server_name': server_name,
@@ -592,12 +681,25 @@ class ReverseProxyManager:
         else:
             service_type = 'http'
             server = ''
+        body_match = re.search(r'client_max_body_size\s+([^;]+);', conf)
+        auth_user = ''
+        if re.search(r'auth_basic_user_file\s', conf):
+            try:
+                with open(f'{self.app_ssl_path}/{conf_name}.htpasswd') as f:
+                    auth_user = f.readline().split(':', 1)[0].strip()
+            except OSError:
+                pass
         return {
             'domain': '',  # intentionally blank — user must choose a new domain
             'server': server,
             'description': description,
             'allow_origin': allow_origin,
             'service_type': service_type,
+            'force_https': bool(re.search(r'return\s+301\s+https://', conf)),
+            'websocket': bool(re.search(r'proxy_set_header\s+Upgrade\s', conf)),
+            'max_body_size': body_match.group(1).strip() if body_match else '',
+            'allow_ips': re.findall(r'^\s*allow\s+([^;\s]+);', conf, re.MULTILINE),
+            'basic_auth_user': auth_user,
         }
 
     # ── File upload helper ────────────────────────────────────────────
@@ -677,6 +779,9 @@ def manage() -> str | flask.Response:
                                        message='Configuration not found', success=False)
             cert_path, key_path = handler.handle_cert_key_upload(conf_name, request)
             handler.edit_conf(conf_name, new_conf, cert_path, key_path)
+            if cert_path or 'renew' in request.form:
+                # A certificate chosen by hand replaces Let's Encrypt
+                letsencrypt.clear(handler, conf_name)
             check, status = handler.reload_nginx()
             if not check:
                 return render_template('manage.html', conf_list=conf_list, conf_status=conf_status,
@@ -700,6 +805,33 @@ def manage() -> str | flask.Response:
             conf_infos = handler.get_conf_infos(conf_name)
             return render_template('manage.html', conf_list=conf_list, conf_status=conf_status,
                                    conf_infos=conf_infos)
+
+        elif action in ('acme_request', 'acme_stop'):
+            def show(message, success, error=None):
+                return render_template('manage.html', conf_list=conf_list,
+                                       conf_status=handler.get_all_conf_status(),
+                                       conf_infos=handler.get_conf_infos(conf_name),
+                                       message=message, success=success, error=error)
+            if action == 'acme_stop':
+                letsencrypt.clear(handler, conf_name)
+                return show(f"\"{conf_name}\" no longer uses Let's Encrypt. The current certificate is "
+                            "kept until you replace or renew it.", True)
+            if not handler._is_enabled(conf_name):
+                return show("Enable the configuration first: Let's Encrypt must reach it on port 80", False)
+            if conf_name.startswith('*.'):
+                return show("Let's Encrypt cannot issue wildcard certificates with the HTTP challenge", False)
+            if (letsencrypt.read_status(handler, conf_name) or {}).get('status') == 'pending':
+                return show('A request is already running for this configuration', False)
+            changed, error = letsencrypt.ensure_challenge_location(handler, conf_name)
+            if error:
+                return show(error, False)
+            if changed:
+                ok, status = handler.reload_nginx()
+                if not ok:
+                    return show('Nginx failed to reload after adding the challenge location', False, status)
+            letsencrypt.request_certificate(handler, conf_name, force=request.form.get('force') == '1')
+            return show(f"Requesting a Let's Encrypt certificate for \"{conf_name}\". "
+                        "Open its details again in a moment to see the result.", True)
 
         elif action == 'delete':
             try:
@@ -742,6 +874,37 @@ def manage() -> str | flask.Response:
     return render_template('manage.html', conf_list=conf_list, conf_status=conf_status)
 
 
+def _read_create_options(form) -> tuple[dict | None, str | None]:
+    """Validate the optional settings of the create form; return (options, error)."""
+    options = {
+        'force_https': bool(form.get('force_https')),
+        'websocket': bool(form.get('websocket')),
+        'max_body_size': form.get('max_body_size', '').strip(),
+        'allow_ips': [],
+        'basic_auth_user': form.get('basic_auth_user', '').strip(),
+        'basic_auth_password': form.get('basic_auth_password', ''),
+    }
+    if options['max_body_size'] and not re.fullmatch(r'\d{1,6}[kKmMgG]?', options['max_body_size']):
+        return None, 'Max upload size must be a number with an optional k, m or g unit (e.g. 100m)'
+    for line in form.get('allow_ips', '').replace(',', '\n').splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            options['allow_ips'].append(str(ipaddress.ip_network(line, strict=False)))
+        except ValueError:
+            return None, f'Invalid IP address or network in allowlist: {line}'
+    user, password = options['basic_auth_user'], options['basic_auth_password']
+    if user or password:
+        if not user or not password:
+            return None, 'Basic auth needs both a username and a password'
+        if not re.fullmatch(r'[A-Za-z0-9._@-]{1,64}', user):
+            return None, 'Basic auth username may only contain letters, digits and . _ @ -'
+        if len(password) > 256 or any(c in password for c in '\r\n\0'):
+            return None, 'Invalid basic auth password'
+    return options, None
+
+
 @bp.route('/create', methods=['GET', 'POST'])
 @login_required
 def create() -> str:
@@ -752,36 +915,57 @@ def create() -> str:
         description = request.form['description']
         service_type = request.form['service_type']
         allow_origin = request.form['allow_origin']
+        use_acme = bool(request.form.get('letsencrypt'))
+        # Keep what was typed (except the password) when the form is shown again
+        prefill = {**request.form.to_dict(), 'basic_auth_password': '',
+                   'force_https': bool(request.form.get('force_https')),
+                   'websocket': bool(request.form.get('websocket')),
+                   'letsencrypt': use_acme}
+
+        def fail(message, **kwargs):
+            return render_template('create.html', message=message, success=False, prefill=prefill, **kwargs)
 
         if domain == '' or server == '':
-            return render_template('create.html', message='Domain and server address are required', success=False)
+            return fail('Domain and server address are required')
         if allow_origin == '':
             allow_origin = '*'
         if not (handler.is_safe_name(domain) and handler.is_valid_domain(domain)):
-            return render_template('create.html', message='Invalid domain name', success=False)
+            return fail('Invalid domain name')
         if service_type not in ('http', 'https'):
-            return render_template('create.html', message='Invalid service type', success=False)
+            return fail('Invalid service type')
         if not (handler.is_config_text(description) and handler.is_config_text(allow_origin)):
-            return render_template('create.html',
-                                   message='Description and Allow-Origin cannot contain '
-                                           'quotes, backslashes or line breaks',
-                                   success=False)
+            return fail('Description and Allow-Origin cannot contain quotes, backslashes or line breaks')
+        options, error = _read_create_options(request.form)
+        if error:
+            return fail(error)
 
         if domain in handler.get_conf_list():
-            return render_template('create.html', message='Domain already exists', success=False)
+            return fail('Domain already exists')
         if not handler.address_check(server):
-            return render_template('create.html', message='Invalid server address', success=False)
-
+            return fail('Invalid server address')
+        if not handler.backend_resolves(server):
+            return fail(f'Cannot resolve the backend host of "{server}": nginx would refuse to load it')
         cert_path, key_path = handler.handle_cert_key_upload(domain, request)
+        if use_acme:
+            if cert_path:
+                return fail("Choose either Let's Encrypt or an uploaded certificate, not both")
+            if domain.startswith('*.'):
+                return fail("Let's Encrypt cannot issue wildcard certificates with the HTTP challenge")
 
-        handler.create_conf(domain, server, description, service_type, allow_origin, cert_path, key_path)
+        handler.create_conf(domain, server, description, service_type, allow_origin, cert_path, key_path,
+                            options=options)
         check, status = handler.reload_nginx()
         if not check:
-            return render_template('create.html',
-                                   message='Configuration created but Nginx failed to reload — check syntax',
-                                   error=status, success=False)
+            # Leaving a configuration nginx rejects in conf.d would block every
+            # later reload: take it back out.
+            handler.remove_conf(domain)
+            return fail('Nginx rejected the configuration, so it was not created', error=status)
 
-        return render_template('create.html', message=f'"{domain}" created successfully', success=True)
+        message = f'"{domain}" created successfully'
+        if use_acme:
+            letsencrypt.request_certificate(handler, domain)
+            message += " — requesting a Let's Encrypt certificate (see its details in Manage)"
+        return render_template('create.html', message=message, success=True)
     return render_template('create.html')
 
 
@@ -847,7 +1031,11 @@ def _read_monitoring_form(form) -> tuple[dict | None, str | None]:
         'webhook_type': form.get('webhook_type', ''),
         'webhook_url': form.get('webhook_url', '').strip(),
         'alert_recovery': '1' if form.get('alert_recovery') else '0',
+        'acme_email': form.get('acme_email', '').strip(),
+        'acme_staging': '1' if form.get('acme_staging') else '0',
     }
+    if values['acme_email'] and not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', values['acme_email']):
+        return None, "Invalid Let's Encrypt e-mail address"
     if values['health_check_mode'] not in ('http', 'tcp'):
         return None, 'Invalid health check mode'
     if values['webhook_type'] not in monitoring.WEBHOOK_TYPES:

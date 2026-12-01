@@ -4,28 +4,7 @@ import re
 
 import pytest
 
-
-def csrf_token_from(client, url='/manager/create'):
-    """Read the CSRF token from the hidden field of a rendered manager form."""
-    page = client.get(url).get_data(as_text=True)
-    return re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
-
-
-@pytest.fixture
-def web(logged_in_client, fake_nginx):
-    """Logged-in client whose actions write into the temporary nginx folders.
-
-    Like a browser submitting the manager's forms, every POST carries the
-    CSRF token rendered in those forms.
-    """
-    token = csrf_token_from(logged_in_client)
-    post = logged_in_client.post
-
-    def post_with_csrf_token(*args, data=None, **kwargs):
-        return post(*args, data={**(data or {}), 'csrf_token': token}, **kwargs)
-
-    logged_in_client.post = post_with_csrf_token
-    return logged_in_client
+from conftest import csrf_token_from
 
 
 def create(web, domain='app.example.com', server='10.0.0.5:8080'):
@@ -54,7 +33,7 @@ def test_create_rejects_duplicate_domain(web):
 
 
 def test_create_rejects_invalid_server_address(web, fake_nginx):
-    response = create(web, server='not-an-ip')
+    response = create(web, server='bad host!')
 
     assert b'Invalid server address' in response.data
     assert not (fake_nginx / 'conf.d' / 'app.example.com.conf').exists()
@@ -71,8 +50,11 @@ def test_create_reports_nginx_check_failure(web, fake_nginx):
 
     response = create(web)
 
-    assert b'Nginx failed to reload' in response.data
+    assert b'Nginx rejected the configuration, so it was not created' in response.data
     assert b'bad config' in response.data
+    # Rolled back, so that it does not block the next reloads
+    assert not (fake_nginx / 'conf.d' / 'app.example.com.conf').exists()
+    assert not (fake_nginx / 'certs' / 'app.example.com.crt').exists()
 
 
 def test_toggle_disables_conf_and_publishes_unavailable_page(web, fake_nginx):

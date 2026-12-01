@@ -16,31 +16,58 @@
 <form method="POST" class="settings-grid settings-grid--top">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
-    <div class="settings-card">
-        <div class="settings-card-header">
-            <i class="bi bi-heart-pulse"></i>
-            <div>
-                <h3>Health checks</h3>
-                <p>Used for the OK / KO status and for alerts.</p>
+    <div class="settings-stack">
+        <div class="settings-card">
+            <div class="settings-card-header">
+                <i class="bi bi-heart-pulse"></i>
+                <div>
+                    <h3>Health checks</h3>
+                    <p>Used for the OK / KO status and for alerts.</p>
+                </div>
+            </div>
+            <div class="settings-form">
+                <div class="field">
+                    <label>Check mode</label>
+                    <div class="radio-group">
+                        <label class="radio-option">
+                            <input type="radio" name="health_check_mode" value="http" {% if settings.health_check_mode == 'http' %}checked{% endif %}>
+                            <span class="radio-label"><i class="bi bi-globe"></i> HTTP</span>
+                        </label>
+                        <label class="radio-option">
+                            <input type="radio" name="health_check_mode" value="tcp" {% if settings.health_check_mode == 'tcp' %}checked{% endif %}>
+                            <span class="radio-label"><i class="bi bi-plug"></i> TCP</span>
+                        </label>
+                    </div>
+                    <p class="field-hint">
+                        <strong>HTTP</strong> sends a request to the backend with the host's domain:
+                        a 5xx answer, a timeout or a refused connection is KO; 2xx, 3xx and 4xx are OK.
+                        <strong>TCP</strong> only checks that the port accepts connections.
+                    </p>
+                </div>
             </div>
         </div>
-        <div class="settings-form">
-            <div class="field">
-                <label>Check mode</label>
-                <div class="radio-group">
-                    <label class="radio-option">
-                        <input type="radio" name="health_check_mode" value="http" {% if settings.health_check_mode == 'http' %}checked{% endif %}>
-                        <span class="radio-label"><i class="bi bi-globe"></i> HTTP</span>
-                    </label>
-                    <label class="radio-option">
-                        <input type="radio" name="health_check_mode" value="tcp" {% if settings.health_check_mode == 'tcp' %}checked{% endif %}>
-                        <span class="radio-label"><i class="bi bi-plug"></i> TCP</span>
-                    </label>
+
+        <div class="settings-card">
+            <div class="settings-card-header">
+                <i class="bi bi-patch-check"></i>
+                <div>
+                    <h3>Let's Encrypt</h3>
+                    <p>Free trusted certificates, requested from a configuration's details in Manage, or when creating it.</p>
                 </div>
+            </div>
+            <div class="settings-form">
+                <div class="field">
+                    <label for="acme_email">Account e-mail <span class="optional">optional</span></label>
+                    <input type="email" id="acme_email" name="acme_email" value="{{ settings.acme_email }}"
+                           placeholder="admin@example.com" autocomplete="off">
+                </div>
+                <label class="checkbox-label">
+                    <input type="checkbox" name="acme_staging" value="1" {% if settings.acme_staging == '1' %}checked{% endif %}>
+                    <span>Use the staging server (untrusted test certificates, for trying the setup)</span>
+                </label>
                 <p class="field-hint">
-                    <strong>HTTP</strong> sends a request to the backend with the host's domain:
-                    a 5xx answer, a timeout or a refused connection is KO; 2xx, 3xx and 4xx are OK.
-                    <strong>TCP</strong> only checks that the port accepts connections.
+                    Let's Encrypt checks the domain over HTTP: it must point to this reverse proxy and port 80 must be
+                    reachable from the Internet. Certificates are renewed automatically 30 days before they expire.
                 </p>
             </div>
         </div>
@@ -97,31 +124,6 @@
                 <input type="checkbox" name="alert_recovery" value="1" {% if settings.alert_recovery == '1' %}checked{% endif %}>
                 <span>Also notify when a backend is back up</span>
             </label>
-        </div>
-    </div>
-
-    <div class="settings-card">
-        <div class="settings-card-header">
-            <i class="bi bi-patch-check"></i>
-            <div>
-                <h3>Let's Encrypt</h3>
-                <p>Free trusted certificates, requested from a configuration's details in Manage, or when creating it.</p>
-            </div>
-        </div>
-        <div class="settings-form">
-            <div class="field">
-                <label for="acme_email">Account e-mail <span class="optional">optional</span></label>
-                <input type="email" id="acme_email" name="acme_email" value="{{ settings.acme_email }}"
-                       placeholder="admin@example.com" autocomplete="off">
-            </div>
-            <label class="checkbox-label">
-                <input type="checkbox" name="acme_staging" value="1" {% if settings.acme_staging == '1' %}checked{% endif %}>
-                <span>Use the staging server (untrusted test certificates, for trying the setup)</span>
-            </label>
-            <p class="field-hint">
-                Let's Encrypt checks the domain over HTTP: it must point to this reverse proxy and port 80 must be
-                reachable from the Internet. Certificates are renewed automatically 30 days before they expire.
-            </p>
         </div>
     </div>
 

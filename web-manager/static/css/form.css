@@ -289,3 +289,8 @@
 .letsencrypt-check {
     margin-bottom: 1rem;
 }
+.settings-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+}

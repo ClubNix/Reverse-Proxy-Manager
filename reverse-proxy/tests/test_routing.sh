@@ -109,8 +109,15 @@ server {
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
-        return 200 "backend options.test";
+        # proxy_pass like the generated configs: a `return` here would run
+        # before the access checks (auth_basic, allow / deny) and skip them.
+        proxy_pass http://127.0.0.1:8081;
     }
+}
+# Stand-in backend for options.test
+server {
+    listen 127.0.0.1:8081;
+    location / { return 200 "backend options.test"; }
 }
 CONF
 chmod -R a+rX "$WORK"

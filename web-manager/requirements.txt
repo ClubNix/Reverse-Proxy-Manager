@@ -3,5 +3,7 @@ flask-login
 cryptography
 gunicorn
 pyotp
+authlib
+requests
 qrcode[pil]
 certbot

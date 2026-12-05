@@ -40,11 +40,12 @@ def cmd_list():
     if not users:
         print('No users found.')
         return
-    print(f"  {'ID':>3}  {'Username':<30}  {'Role':<7}  {'2FA':<5}  Created")
-    print('  ' + '-' * 70)
+    print(f"  {'ID':>3}  {'Username':<30}  {'Role':<7}  {'2FA':<5}  {'SSO':<5}  Created")
+    print('  ' + '-' * 77)
     for u in users:
         totp = '2FA  ' if u['has_totp'] else '     '
-        print(f"  {u['id']:>3}  {u['username']:<30}  {u['role']:<7}  {totp}  {u['created_at']}")
+        sso = 'SSO  ' if u['is_sso'] else '     '
+        print(f"  {u['id']:>3}  {u['username']:<30}  {u['role']:<7}  {totp}  {sso}  {u['created_at']}")
 
 
 def cmd_add(username: str, role: str = 'admin'):

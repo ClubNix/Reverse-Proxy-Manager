@@ -17,6 +17,7 @@ ACTIONS = {
     'user_created': 'Created user',
     'user_deleted': 'Deleted user',
     'user_role_changed': 'Changed role',
+    'sso_linked': 'Linked account to SSO',
     'config_created': 'Created configuration',
     'config_edited': 'Edited configuration',
     'config_deleted': 'Deleted configuration',

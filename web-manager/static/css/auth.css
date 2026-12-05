@@ -406,3 +406,26 @@
     gap: 0.4rem;
     align-items: center;
 }
+
+/* "or" between the single sign-on button and the password form */
+.auth-divider {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin: 1.25rem 0;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+}
+.auth-divider::before,
+.auth-divider::after {
+    content: '';
+    flex: 1;
+    border-top: 1px solid var(--border-color);
+}
+
+.auth-footnote {
+    margin: 1.25rem 0 0;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+}

@@ -23,6 +23,16 @@
         </div>
         {% endif %}
 
+        {% if oidc.enabled %}
+        <a href="{{ url_for('auth.oidc_login', next=next) }}" class="btn btn-primary btn--lg btn--full">
+            <i class="bi bi-shield-check"></i> Sign in with {{ oidc.provider_name }}
+        </a>
+        {% if not oidc.disable_password_login %}
+        <div class="auth-divider"><span>or</span></div>
+        {% endif %}
+        {% endif %}
+
+        {% if not (oidc.enabled and oidc.disable_password_login) %}
         <form method="POST" class="auth-form">
             <input type="hidden" name="next" value="{{ next }}">
             <div class="field">
@@ -41,6 +51,13 @@
                 <i class="bi bi-box-arrow-in-right"></i> Sign in
             </button>
         </form>
+        {% endif %}
+
+        {% if show_setup %}
+        <p class="auth-footnote">
+            First run? <a href="{{ url_for('auth.setup') }}">Create the first account</a>.
+        </p>
+        {% endif %}
     </div>
 </div>
 </body>

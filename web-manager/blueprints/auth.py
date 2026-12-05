@@ -21,8 +21,10 @@ from db import (user_count, get_user, get_user_by_id, get_all_users,
                 delete_totp_pending, reserve_totp_attempt, release_totp_attempt,
                 create_auth_session, get_auth_session_user, delete_auth_session,
                 delete_user_auth_sessions, reserve_login_attempt, release_login_attempt,
-                claim_totp_step, set_user_role, ROLES)
+                claim_totp_step, set_user_role, ROLES,
+                get_user_by_oidc, create_oidc_user, link_oidc)
 import audit
+import oidc
 
 bp = Blueprint('auth', __name__, url_prefix='/auth')
 login_manager = LoginManager()
@@ -55,6 +57,12 @@ class User(UserMixin):
         self.password_hash = data['password_hash']
         self.totp_secret = data['totp_secret']
         self.role = data.get('role') or 'admin'
+        self.is_sso = bool(data.get('oidc_sub'))
+
+    @property
+    def has_password(self) -> bool:
+        # Accounts created by single sign-on have no local password.
+        return bool(self.password_hash)
 
     @property
     def has_totp(self) -> bool:
@@ -109,9 +117,16 @@ def admin_required(view):
     return login_required(wrapped)
 
 
+@bp.app_context_processor
+def inject_oidc() -> dict:
+    return {'oidc': oidc.config}
+
+
 @login_manager.unauthorized_handler
 def unauthorized():
-    if user_count() == 0:
+    # With SSO, the first account can come from the provider, so the login
+    # page (which links to the setup page) is shown instead.
+    if user_count() == 0 and not oidc.config.enabled:
         return redirect(url_for('auth.setup'))
     return redirect(url_for('auth.login', next=request.path))
 
@@ -137,13 +152,15 @@ def _safe_next_url(target) -> str:
 
 @bp.route('/login', methods=['GET', 'POST'])
 def login():
-    if user_count() == 0:
+    if user_count() == 0 and not oidc.config.enabled:
         return redirect(url_for('auth.setup'))
     if current_user.is_authenticated:
         return redirect(url_for('index'))
 
-    error = None
-    if request.method == 'POST':
+    error = session.pop('oidc_error', None)
+    if request.method == 'POST' and oidc.config.disable_password_login:
+        error = f'Password login is disabled. Sign in with {oidc.config.provider_name}.'
+    elif request.method == 'POST':
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '')
         client = request.remote_addr or 'unknown'
@@ -173,7 +190,110 @@ def login():
         error = 'Invalid username or password.'
         audit.record('login_failed', details=f'username: {username[:100]}', username='-')
 
-    return render_template('login.html', error=error, next=request.args.get('next', ''))
+    return render_template('login.html', error=error, next=request.args.get('next', ''),
+                           show_setup=user_count() == 0)
+
+
+# ── Single sign-on (OpenID Connect) ───────────────────────────────────
+
+@bp.route('/oidc/login')
+def oidc_login():
+    if not oidc.config.enabled:
+        abort(404)
+    if current_user.is_authenticated:
+        return redirect(url_for('index'))
+    session['oidc_next'] = _safe_next_url(request.args.get('next'))
+    redirect_uri = oidc.config.redirect_uri or url_for('auth.oidc_callback', _external=True)
+    try:
+        return oidc.authorize_redirect(redirect_uri)
+    except Exception as e:
+        current_app.logger.error('SSO: could not reach the provider: %s', e)
+        session['oidc_error'] = f'Could not reach {oidc.config.provider_name}. Try again later.'
+        return redirect(url_for('auth.login'))
+
+
+def _oidc_fail(message: str, log: str, username: str = '-'):
+    current_app.logger.warning('SSO login refused: %s', log)
+    audit.record('login_failed', details=f'SSO: {log}'[:300], username=username)
+    session.pop('oidc_next', None)
+    session['oidc_error'] = message
+    return redirect(url_for('auth.login'))
+
+
+def _oidc_account(claims: dict):
+    """Find, link or create the account for the provider's user.
+
+    Returns (account, None), or (None, (message, log line)) when refused.
+    """
+    cfg = oidc.config
+    issuer, sub = claims['iss'], str(claims['sub'])
+    username = str(claims.get(cfg.username_claim) or '').strip()
+    groups = claims.get(cfg.groups_claim) or []
+    if isinstance(groups, str):
+        groups = [groups]
+    role = cfg.role_for(str(g) for g in groups)
+    if role is None:
+        return None, ('Your account is not allowed to use the manager.',
+                      f'{username or sub} is in none of the allowed groups')
+
+    data = get_user_by_oidc(issuer, sub)
+    if data is None:
+        if not username:
+            return None, ('The provider did not send a username.',
+                          f'no "{cfg.username_claim}" claim for subject {sub}')
+        local = get_user(username)
+        if local and local['oidc_sub']:
+            return None, (f'The account "{username}" is linked to another identity.',
+                          f'{username} is linked to another subject')
+        if local and not cfg.link_local_users:
+            return None, (f'A local account named "{username}" already exists. '
+                          'Ask an admin to rename it, or to enable OIDC_LINK_LOCAL_USERS.',
+                          f'{username} is a local account')
+        if local:
+            if not link_oidc(local['id'], issuer, sub):
+                return None, ('Could not link your account.', f'linking {username} failed')
+            audit.record('sso_linked', target=username, username=username)
+            data = get_user_by_id(local['id'])
+        else:
+            data = create_oidc_user(username, issuer, sub, role)
+            if data is None:
+                return None, ('Could not create your account.', f'creating {username} failed')
+            audit.record('user_created', target=username, details=f'via SSO, role: {role}',
+                         username=username)
+            return data, None
+
+    # The provider's groups decide the role at each login, when they are used.
+    if cfg.maps_groups and data['role'] != role:
+        if set_user_role(data['id'], role):
+            audit.record('user_role_changed', target=data['username'],
+                         details=f'role: {role} (from SSO groups)', username=data['username'])
+            data = get_user_by_id(data['id'])
+        else:
+            current_app.logger.warning('SSO: kept %s as admin, the last one', data['username'])
+    return data, None
+
+
+@bp.route('/oidc/callback')
+def oidc_callback():
+    if not oidc.config.enabled:
+        abort(404)
+    if request.args.get('error'):
+        error = request.args.get('error_description') or request.args['error']
+        return _oidc_fail(f'{oidc.config.provider_name} refused the login.', error[:200])
+    try:
+        claims = oidc.fetch_claims()
+    except Exception as e:
+        return _oidc_fail(f'Sign-in with {oidc.config.provider_name} failed. Try again.', str(e))
+
+    data, refusal = _oidc_account(claims)
+    if refusal:
+        return _oidc_fail(*refusal)
+    # The provider handled the password and any second factor: the local
+    # TOTP step does not apply to SSO logins.
+    audit.record('login', details='via SSO', username=data['username'])
+    next_url = _safe_next_url(session.pop('oidc_next', None))
+    _start_session(data)
+    return redirect(next_url)
 
 
 def _finish_totp_login(token: str, data: dict):

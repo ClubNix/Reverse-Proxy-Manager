@@ -53,6 +53,15 @@ def init_db() -> None:
         # before roles existed could do everything, so they stay admins.
         if 'role' not in columns:
             conn.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'")
+        # Single sign-on: the OpenID Connect provider and subject an account
+        # is linked to. Accounts created by SSO have an empty password hash,
+        # which never matches a password.
+        if 'oidc_issuer' not in columns:
+            conn.execute('ALTER TABLE users ADD COLUMN oidc_issuer TEXT')
+        if 'oidc_sub' not in columns:
+            conn.execute('ALTER TABLE users ADD COLUMN oidc_sub TEXT')
+        conn.execute('CREATE UNIQUE INDEX IF NOT EXISTS users_oidc '
+                     'ON users (oidc_issuer, oidc_sub) WHERE oidc_sub IS NOT NULL')
         # Password-verified logins waiting for their TOTP code. Kept server
         # side so that replaying the session cookie cannot rewind their state.
         conn.execute('''
@@ -141,7 +150,9 @@ def get_user_by_id(user_id: int) -> dict | None:
 def get_all_users() -> list:
     with _connect() as conn:
         rows = conn.execute(
-            'SELECT id, username, role, (totp_secret IS NOT NULL) as has_totp, created_at FROM users'
+            'SELECT id, username, role, (totp_secret IS NOT NULL) as has_totp, '
+            "(oidc_sub IS NOT NULL) as is_sso, (password_hash != '') as has_password, "
+            'created_at FROM users'
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -155,6 +166,37 @@ def create_user(username: str, password_hash: str, role: str = 'admin') -> None:
     with _connect() as conn:
         conn.execute('INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)',
                      (username, password_hash, role))
+
+
+def get_user_by_oidc(issuer: str, sub: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute('SELECT * FROM users WHERE oidc_issuer = ? AND oidc_sub = ?',
+                           (issuer, sub)).fetchone()
+    return dict(row) if row else None
+
+
+def create_oidc_user(username: str, issuer: str, sub: str, role: str) -> dict | None:
+    """Create an account signed in by SSO only; None if the username is taken."""
+    if role not in ROLES:
+        raise ValueError(f'Unknown role {role!r}')
+    with _connect() as conn:
+        try:
+            conn.execute("INSERT INTO users (username, password_hash, role, oidc_issuer, oidc_sub) "
+                         "VALUES (?, '', ?, ?, ?)", (username, role, issuer, sub))
+        except sqlite3.IntegrityError:
+            return None
+    return get_user_by_oidc(issuer, sub)
+
+
+def link_oidc(user_id: int, issuer: str, sub: str) -> bool:
+    """Link an existing account to an SSO subject, unless it is linked already."""
+    with _connect() as conn:
+        try:
+            cur = conn.execute('UPDATE users SET oidc_issuer = ?, oidc_sub = ? '
+                               'WHERE id = ? AND oidc_sub IS NULL', (issuer, sub, user_id))
+        except sqlite3.IntegrityError:
+            return False
+        return cur.rowcount == 1
 
 
 def set_user_role(user_id: int, role: str) -> bool:

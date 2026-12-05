@@ -7,6 +7,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from blueprints import manager
 from blueprints.manager import ReverseProxyManager, logger
 from blueprints.auth import bp as auth_bp, login_manager
+import oidc
 from db import init_db, get_or_create_secret_key
 
 app = Flask(__name__)
@@ -22,6 +23,7 @@ app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['REMEMBER_COOKIE_SAMESITE'] = 'Lax'
 
 login_manager.init_app(app)
+oidc.init_app(app)
 
 app.register_blueprint(manager.bp)
 app.register_blueprint(auth_bp)

@@ -95,6 +95,11 @@ footer p {
     border: 1px solid rgba(16, 185, 129, 0.3);
     color: #6ee7b7;
 }
+.alert-modern.info {
+    background: rgba(59, 130, 246, 0.12);
+    border: 1px solid rgba(59, 130, 246, 0.3);
+    color: #93c5fd;
+}
 .alert-modern.error {
     background: rgba(239, 68, 68, 0.12);
     border: 1px solid rgba(239, 68, 68, 0.3);

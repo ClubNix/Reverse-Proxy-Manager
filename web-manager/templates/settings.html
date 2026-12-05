@@ -13,6 +13,15 @@
 </div>
 {% endif %}
 
+{% if current_user.is_sso %}
+<div class="alert-modern info">
+    <i class="bi bi-shield-check"></i>
+    Your account signs in with {{ oidc.provider_name if oidc.enabled else 'single sign-on' }}.
+    {% if not current_user.has_password %}Its password and two-factor authentication are managed there.{% endif %}
+</div>
+{% endif %}
+
+{% if current_user.has_password %}
 <div class="settings-grid">
 
     <div class="settings-card">
@@ -90,4 +99,5 @@
     </div>
 
 </div>
+{% endif %}
 {% endblock %}

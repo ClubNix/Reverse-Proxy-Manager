@@ -33,6 +33,13 @@ services:
       - SSL_ORGANIZATION_GLOBAL=isnubi
       - SSL_ORGANIZATION_UNIT=Homelab
       - SSL_DAYS=365
+      # Single sign-on with an OpenID Connect provider (Authentik, Keycloak...).
+      # See "Single sign-on" in the README. Callback: https://<manager>/auth/oidc/callback
+      # - OIDC_PROVIDER_NAME=Authentik
+      # - OIDC_ISSUER=https://auth.example.com/application/o/reverse-proxy-manager/
+      # - OIDC_CLIENT_ID=
+      # - OIDC_CLIENT_SECRET=
+      # - OIDC_ADMIN_GROUPS=authentik Admins
     # Not published on the host: reach it through the reverse proxy on :8443.
     expose:
       - 5000

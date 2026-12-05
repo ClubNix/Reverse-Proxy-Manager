@@ -20,7 +20,7 @@ A web application for managing an Nginx reverse proxy: create, edit, enable/disa
 - Alerts through a webhook (Discord, Slack, ntfy or generic JSON) when a backend goes down or comes back, and before a certificate expires
 - Access log viewer (last 50 lines, read from the end of the file) with in-page search
 - Backup and restore all configurations and certificates
-- Authentication: username + password, optional per-user TOTP (2FA)
+- Authentication: username + password, optional per-user TOTP (2FA), and single sign-on with any OpenID Connect provider (Authentik, Keycloak, ...)
 - 30-day persistent sessions
 - User management via web UI and CLI, with admin and read-only roles
 - Activity log: who logged in, created, edited, deleted or toggled what, and when
@@ -120,6 +120,7 @@ Environment variables for the `web-manager` service:
 | `FLASK_SECRET_KEY` | *(auto-generated)* | Override the Flask secret key |
 | `AUTH_DB_PATH` | `/app/data/users.db` | Path to the SQLite database |
 | `LOG_DIR` | `/app/logs` | Directory for the web manager application logs |
+| `OIDC_*` | *(unset)* | Single sign-on, see [Single sign-on (OpenID Connect)](#single-sign-on-openid-connect) |
 
 ### Volumes
 
@@ -245,6 +246,57 @@ Alternatively, create the first account with the CLI (see below).
 
 After upgrading from a version without server-side sessions, everyone has to log in once more.
 
+### Single sign-on (OpenID Connect)
+
+The manager can sign users in through an OpenID Connect provider such as Authentik, Keycloak, Authelia or Zitadel. It uses the authorization code flow with PKCE; the ID token's signature, issuer, audience, expiry and nonce are checked against the provider's published keys.
+
+SSO is turned on by setting `OIDC_ISSUER` and `OIDC_CLIENT_ID` on the `web-manager` service:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `OIDC_ISSUER` | | Issuer URL. `<issuer>/.well-known/openid-configuration` must serve the provider's discovery document. |
+| `OIDC_CLIENT_ID` | | Client ID given by the provider |
+| `OIDC_CLIENT_SECRET` | | Client secret (leave empty for a public client) |
+| `OIDC_PROVIDER_NAME` | `SSO` | Name on the "Sign in with ..." button |
+| `OIDC_SCOPES` | `openid profile email` | Scopes requested |
+| `OIDC_USERNAME_CLAIM` | `preferred_username` | Claim used as the manager username |
+| `OIDC_GROUPS_CLAIM` | `groups` | Claim listing the user's groups |
+| `OIDC_ADMIN_GROUPS` | | Comma-separated groups whose members are admins |
+| `OIDC_VIEWER_GROUPS` | | Comma-separated groups whose members are read-only |
+| `OIDC_DEFAULT_ROLE` | `viewer` | Role of new SSO accounts when no group list is set |
+| `OIDC_LINK_LOCAL_USERS` | `false` | Let an SSO login take over the local account with the same username |
+| `OIDC_DISABLE_PASSWORD_LOGIN` | `false` | Hide the password form: only SSO can sign in |
+| `OIDC_REDIRECT_URI` | *(computed)* | Override the callback URL, if the computed one is wrong |
+
+The callback URL to register at the provider is `https://<manager address>/auth/oidc/callback`, for example `https://rp.example.com/auth/oidc/callback` or `https://192.168.1.10:8443/auth/oidc/callback`.
+
+**Roles.** When `OIDC_ADMIN_GROUPS` or `OIDC_VIEWER_GROUPS` is set, only members of those groups can sign in, and their role is updated from their groups at each login (admin wins when both match; the last admin is never demoted). When neither is set, everyone the provider lets through can sign in: new accounts get `OIDC_DEFAULT_ROLE`, and admins change roles from the **Users** page as usual.
+
+**Accounts.** The first SSO login creates a manager account, linked to the provider's user ID (`sub`), so renaming the user at the provider does not create a new account. SSO accounts have no local password, and the local TOTP step does not apply: the provider handles passwords and MFA. If a local account already has the same username, the login is refused, unless `OIDC_LINK_LOCAL_USERS=true`, in which case the local account is linked to the SSO identity and keeps its password. Deleting an SSO account from the **Users** page signs it out; it is created again at its next SSO login, so remove access at the provider (or with groups) instead.
+
+**First run.** With SSO on and no account yet, the login page shows the SSO button and a link to the setup page. With `OIDC_ADMIN_GROUPS` set, the first admin can simply sign in with SSO. Otherwise, the first SSO user is read-only; make them an admin with `docker exec -it web-manager python manage_users.py role <username> admin`.
+
+**Locked out?** Unset `OIDC_DISABLE_PASSWORD_LOGIN` and restart the container to bring back the password form, and use the CLI below to set a password or role.
+
+If the provider uses a certificate from a private CA, mount the CA file in the container and point `REQUESTS_CA_BUNDLE` at it.
+
+#### Example: Authentik
+
+1. In Authentik, create an **OAuth2/OpenID Provider**: client type *Confidential*, redirect URI `https://rp.example.com/auth/oidc/callback` (strict), signing key: any certificate (RS256). The default `openid`, `profile` and `email` scope mappings send the username and groups.
+2. Create an **Application** using this provider, with slug `reverse-proxy-manager`. Bind groups or policies to it to choose who can sign in.
+3. Configure the web manager:
+
+```yaml
+  web-manager:
+    environment:
+      - OIDC_PROVIDER_NAME=Authentik
+      - OIDC_ISSUER=https://auth.example.com/application/o/reverse-proxy-manager/
+      - OIDC_CLIENT_ID=<client ID>
+      - OIDC_CLIENT_SECRET=<client secret>
+      - OIDC_ADMIN_GROUPS=authentik Admins
+      - OIDC_VIEWER_GROUPS=rpm-viewers
+```
+
 ### User management — web UI
 
 The **Users** page (navbar link) lists all accounts. Admins can add and delete users and change their role:
@@ -293,7 +345,7 @@ Two test suites cover the project:
 
 | Suite | Location | What it checks |
 | --- | --- | --- |
-| Web manager unit tests | `web-manager/tests/` | Configuration management (create, edit, enable/disable, delete, certificates, backup/restore, the disabled-domains file), authentication (setup, login, TOTP, user management) and the `/manager` pages. Runs with pytest against temporary folders and a temporary database; nothing under `/app` or `/etc/nginx` is touched. |
+| Web manager unit tests | `web-manager/tests/` | Configuration management (create, edit, enable/disable, delete, certificates, backup/restore, the disabled-domains file), authentication (setup, login, TOTP, single sign-on, user management) and the `/manager` pages. Runs with pytest against temporary folders and a temporary database; nothing under `/app` or `/etc/nginx` is touched. |
 | Reverse proxy routing tests | `reverse-proxy/tests/test_routing.sh` | Builds the reverse-proxy image, starts it with an enabled, a disabled and an unknown domain, and checks the healthcheck, the 503 page and which certificate each domain serves. Requires Docker. |
 
 ### Running the tests locally

@@ -66,6 +66,9 @@
                 <p>Manage existing accounts.</p>
             </div>
         </div>
+        {% if oidc.enabled and oidc.maps_groups %}
+        <p class="field-hint">Roles of SSO accounts follow their {{ oidc.provider_name }} groups and are updated at each login.</p>
+        {% endif %}
         <div class="users-list">
             {% for user in users %}
             <div class="users-row {% if user.id == current_user.id %}users-row--current{% endif %}">
@@ -74,6 +77,9 @@
                     <span class="users-row-name">{{ user.username }}</span>
                     {% if user.id == current_user.id %}
                     <span class="badge badge--ok">you</span>
+                    {% endif %}
+                    {% if user.is_sso %}
+                    <span class="badge badge--info"><i class="bi bi-shield-check"></i> SSO</span>
                     {% endif %}
                     {% if user.has_totp %}
                     <span class="badge badge--info"><i class="bi bi-shield-lock"></i> 2FA</span>
